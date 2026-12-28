@@ -99,9 +99,12 @@ def test_render_document_wraps_with_dvisvgm_driver_lmodern_and_extras():
     preamble = derive_render_preamble(MAIN, "")
     document = build_render_document("\\begin{circuitikz}X\\end{circuitikz}", preamble, "circuitikz", ["\\usepackage{foo}"])
     lines = document.splitlines()
-    assert lines[:3] == [
+    assert lines[:5] == [
         "\\documentclass[border=2pt]{standalone}",
         "\\def\\pgfsysdriver{pgfsys-dvisvgm.def}",
+        # graphicx uses the same dvisvgm driver as pgf (dvips cannot include PDF/PNG/JPEG) and reads exact boxes
+        "\\PassOptionsToPackage{dvisvgm,hiresbb}{graphicx}",
+        "\\PassOptionsToPackage{dvisvgm,hiresbb}{graphics}",
         "\\usepackage{lmodern}",
     ]
     assert lines.index("\\usepackage{foo}") < lines.index("\\begin{document}")
@@ -113,3 +116,15 @@ def test_missing_tikz_package_is_added_for_the_drawing_environment():
     preamble = derive_render_preamble("\\documentclass{article}\\begin{document}\\end{document}", "")
     assert "\\usepackage{tikz}" in build_render_document("x", preamble, "tikzpicture")
     assert "\\usepackage{circuitikz}" in build_render_document("x", preamble, "circuitikz")
+
+
+def test_graphicspath_is_carried_over_only_for_drawings_that_include_graphics():
+    main = (
+        "\\documentclass{article}\n\\usepackage{graphicx}\n\\graphicspath{{./img/}{./fotos/}}\n\\usepackage{tikz}\n"
+        "\\newcommand{\\board}{\\includegraphics{board}}\n\\begin{document}\\end{document}"
+    )
+    # after graphicx, which the project may load later than \graphicspath's place in the derived preamble
+    expected = ("\\usepackage{graphicx}", "\\graphicspath{{./img/}{./fotos/}}")
+    assert derive_render_preamble(main, "\\node {\\includegraphics{board.png}};").lines[-2:] == expected
+    assert derive_render_preamble(main, "\\node {\\board};").lines[-2:] == expected  # through a macro
+    assert not any("graphicspath" in line for line in derive_render_preamble(main, "\\draw (0,0) -- (1,1);").lines)

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import json
+import os
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -249,3 +252,39 @@ def test_invalid_new_config_sections_are_rejected(setup, extra):
     tmp_path, root = setup
     with pytest.raises(ConfigError):
         load_config(write_project_config(tmp_path, root, extra=extra))
+
+
+def test_figures_run_in_parallel_after_the_first_drawing_and_keep_their_order(tmp_path: Path):
+    drawings = "".join(f"\\begin{{tikzpicture}}\\node {{{i}}};\\end{{tikzpicture}}\n\n" for i in range(5))
+    root = make_project(
+        tmp_path,
+        {
+            "main.tex": "\\documentclass{article}\\usepackage{tikz}\\begin{document}\n\\includegraphics{a.png}\n"
+            + drawings + "\\end{document}\n",
+            "a.png": PNG_BYTES,
+        },
+    )
+    base, lock, state = tool_handler(), threading.Lock(), {"running": 0, "started": 0, "peak": 0, "with_first": 0}
+
+    def handler(argv: tuple[str, ...], cwd: Path | None) -> CommandResult:
+        if Path(argv[0]).name != "latex":
+            return base(argv, cwd)
+        with lock:
+            state["started"] += 1
+            is_first = state["started"] == 1
+            state["running"] += 1
+            state["peak"] = max(state["peak"], state["running"])
+        time.sleep(0.1)
+        with lock:
+            state["running"] -= 1
+            if is_first:  # MiKTeX may be building latex.fmt: nothing else may have started
+                state["with_first"] = state["started"] - 1
+        return base(argv, cwd)
+
+    config = load_config(write_project_config(tmp_path, root))
+    result = run_figures(config, which=fake_which(ALL), runner=ScriptedRunner(handler))
+    assert result.ok, result.problems
+    assert [o.record.id for o in result.outcomes] == [r.id for r in result.inspection.figures.active]
+    assert len(result.outcomes) == 6 and state["with_first"] == 0
+    if (os.cpu_count() or 2) >= 4:
+        assert state["peak"] > 1

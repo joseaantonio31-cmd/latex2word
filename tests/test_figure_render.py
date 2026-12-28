@@ -1,16 +1,20 @@
 from __future__ import annotations
 
+import base64
 import shutil
 from pathlib import Path
 
 import pytest
 from conftest import fake_which
 from projectkit import GOOD_SVG, PDF_BYTES, ScriptedRunner, ok_result
+from test_image_bbox import png
 
+from latex2word.image_bbox import natural_bbox, xbb_text
 from latex2word.pdf_svg import DEFAULT_PDF_BACKENDS, convert_pdf_to_svg
 from latex2word.previews import render_preview
 from latex2word.process import CommandResult, run_command
-from latex2word.tikz_render import render_tikz
+from latex2word.tikz import build_render_document, derive_render_preamble
+from latex2word.tikz_render import embed_external_images, render_tikz
 from latex2word.toolrun import run_logged
 
 WHICH = fake_which({"latex", "dvisvgm", "pdftocairo", "inkscape", "rsvg-convert"})
@@ -228,6 +232,77 @@ def test_real_drawing_without_external_graphics_is_unchanged(tmp_path: Path):
     )
     assert with_source.ok and without_source.ok, (with_source.error, without_source.error)
     assert (tmp_path / "a" / "out" / "fig.svg").read_bytes() == (tmp_path / "b" / "fig.svg").read_bytes()
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(not (shutil.which("latex") and shutil.which("dvisvgm")), reason="needs latex and dvisvgm")
+def test_real_drawing_embeds_a_photo_with_its_own_bytes(tmp_path: Path):
+    # the engine's own render document (graphicx with the dvisvgm driver) and the .xbb the pipeline writes
+    preamble = derive_render_preamble("\\documentclass{article}\\usepackage{tikz}\\begin{document}\\end{document}", "")
+    drawing = (
+        "\\begin{tikzpicture}\\node[inner sep=0] (p) {\\includegraphics[width=3cm]{img/photo.png}};"
+        "\\draw[red] (p.south west) rectangle (p.north east);\\end{tikzpicture}"
+    )
+    document = build_render_document(drawing, preamble, "tikzpicture")
+    source_dir = tmp_path / "staging"
+    (source_dir / "img").mkdir(parents=True)
+    photo = png(30, 20, ppm=11811)
+    (source_dir / "img" / "photo.png").write_bytes(photo)
+    (source_dir / "img" / "photo.xbb").write_text(xbb_text("photo.png", natural_bbox(source_dir / "img" / "photo.png")))
+    result = render_tikz(
+        "fig", document, tmp_path / "render", tmp_path / "out" / "fig.svg", timeout=120, source_dir=source_dir,
+        resource_root=source_dir,
+    )
+    assert result.ok, result.error
+    svg = (tmp_path / "out" / "fig.svg").read_text(encoding="utf-8")
+    assert f"data:image/png;base64,{base64.b64encode(photo).decode('ascii')}" in svg  # the file's bytes, unchanged
+    assert "img/photo.png" not in svg  # no external reference left
+
+
+# ---- bitmaps referenced by the SVG ------------------------------------------------------------------------
+
+
+def _svg_with_image(href: str) -> str:
+    return (
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 10 10'>"
+        f"<path d='M0 0L1 1'/><image height='5' width='5' xlink:href='{href}'/></svg>"
+    )
+
+
+def test_external_bitmap_is_embedded_and_svgs_without_one_are_untouched(tmp_path: Path):
+    (tmp_path / "img").mkdir()
+    (tmp_path / "img" / "a.png").write_bytes(png(2, 2))
+    svg = tmp_path / "f.svg"
+    svg.write_text(_svg_with_image("img/a.png"), encoding="utf-8")
+    assert embed_external_images(svg, tmp_path, tmp_path) == []
+    assert f"xlink:href='data:image/png;base64,{base64.b64encode(png(2, 2)).decode('ascii')}'" in svg.read_text()
+    plain = tmp_path / "plain.svg"
+    plain.write_bytes(GOOD_SVG.encode("utf-8"))
+    assert embed_external_images(plain, tmp_path, tmp_path) == []
+    assert plain.read_bytes() == GOOD_SVG.encode("utf-8")
+
+
+@pytest.mark.parametrize(
+    ("href", "fragment"),
+    [("../outside.png", "not a file of the staged project"), ("img/missing.png", "not a file of the staged project"),
+     ("img/notes.txt", "not a PNG or JPEG image")],
+)
+def test_bitmap_that_cannot_be_embedded_is_reported_and_the_svg_kept(tmp_path: Path, href: str, fragment: str):
+    root = tmp_path / "staging"
+    (root / "img").mkdir(parents=True)
+    (tmp_path / "outside.png").write_bytes(png(2, 2))
+    (root / "img" / "notes.txt").write_text("text", encoding="utf-8")
+    svg = root / "f.svg"
+    svg.write_text(_svg_with_image(href), encoding="utf-8")
+    problems = embed_external_images(svg, root, root)
+    assert len(problems) == 1 and fragment in problems[0]
+    assert svg.read_text(encoding="utf-8") == _svg_with_image(href)
+
+
+def test_render_fails_when_a_bitmap_of_the_drawing_cannot_be_embedded(tmp_path: Path):
+    base = tikz_handler(svg=_svg_with_image("img/missing.png"))
+    result = render(tmp_path, ScriptedRunner(base))
+    assert not result.ok and "could not be embedded" in result.error and "img/missing.png" in result.error
 
 
 # ---- PDF chain ----------------------------------------------------------------------------------------

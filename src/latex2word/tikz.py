@@ -173,6 +173,7 @@ def derive_render_preamble(main_text: str, drawing: str) -> RenderPreamble:
     lines: list[str] = []
     packages: set[str] = set()
     macros: list[_MacroDefinition] = []
+    graphics_path: str | None = None
 
     for command in iter_commands(preamble_masked):
         name = command.name
@@ -200,6 +201,8 @@ def derive_render_preamble(main_text: str, drawing: str) -> RenderPreamble:
             snippet = _take_groups(preamble_masked, main_text, command.start, pos, _VERBATIM_SETTINGS[name])
             if snippet is not None:
                 lines.append(" ".join(snippet.split()) if "\n" not in snippet.strip() else snippet.strip())
+        elif name == "graphicspath":
+            graphics_path = _take_groups(preamble_masked, main_text, command.start, command.end, 1) or graphics_path
         elif name in _MACRO_DEFINERS:
             definition = _macro_definition(preamble_masked, main_text, name, command.start, command.end)
             if definition is not None:
@@ -221,6 +224,9 @@ def derive_render_preamble(main_text: str, drawing: str) -> RenderPreamble:
     order = {id(m): i for i, m in enumerate(macros)}
     kept.sort(key=lambda m: order[id(m)])
     lines.extend(m.text.strip() for m in kept)
+    if graphics_path is not None and _uses("\\includegraphics", haystack):
+        # \graphicspath needs graphicx, which the project may load after it or only through tikz
+        lines += ["\\usepackage{graphicx}", graphics_path]
     return RenderPreamble(tuple(lines), frozenset(packages))
 
 
@@ -232,9 +238,11 @@ def build_render_document(
 ) -> str:
     """The standalone LaTeX wrapper that renders ``drawing`` to DVI for dvisvgm.
 
-    ``pgfsys-dvisvgm.def`` makes TikZ emit dvisvgm specials; ``lmodern`` supplies
-    scalable Latin Modern fonts (no EC bitmap fonts, see module docstring).
-    Required drawing packages missing from the project preamble are added.
+    ``pgfsys-dvisvgm.def`` makes TikZ emit dvisvgm specials, and ``graphicx`` gets the
+    matching ``dvisvgm`` driver (the DVI default, ``dvips``, cannot include PDF, PNG or
+    JPEG graphics); ``lmodern`` supplies scalable Latin Modern fonts (no EC bitmap
+    fonts, see module docstring). Required drawing packages missing from the project
+    preamble are added.
     """
     lines = list(preamble.lines)
     needed = "circuitikz" if environment == "circuitikz" else "tikz"
@@ -243,6 +251,8 @@ def build_render_document(
     header = [
         "\\documentclass[border=2pt]{standalone}",
         "\\def\\pgfsysdriver{pgfsys-dvisvgm.def}",
+        "\\PassOptionsToPackage{dvisvgm,hiresbb}{graphicx}",
+        "\\PassOptionsToPackage{dvisvgm,hiresbb}{graphics}",
         "\\usepackage{lmodern}",
         *lines,
         *extra_preamble,
