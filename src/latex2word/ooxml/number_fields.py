@@ -87,7 +87,7 @@ def pin_sequence_numbers(document: etree._Element) -> FieldNumbers:
 
 
 def format_field_codes(document: etree._Element) -> None:
-    """Copy the run properties of each number field's result to its code runs (``\\* CHARFORMAT`` reads them there)."""
+    """Copy the run properties of each number field's result to its code runs: Word drops the style on update otherwise."""
     for paragraph in document.iter(w("p")):
         code: list[etree._Element] = []
         separated = False

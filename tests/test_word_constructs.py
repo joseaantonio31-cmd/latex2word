@@ -44,6 +44,7 @@ def test_numbers_are_seq_fields_and_references_ref_fields_to_them(tmp_path: Path
             node = node.getnext()
         assert text == number
     instruction = next(n for n in root.iter(w("instrText")) if " REF " in n.text)
+    assert "MERGEFORMAT" in instruction.text  # with the style on the code run, Word keeps the link colour on update
     assert instruction.getparent().find(f"{w('rPr')}/{w('rStyle')}").get(w("val")) == "Hyperlink"
 
 

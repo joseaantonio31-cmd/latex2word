@@ -1365,7 +1365,7 @@ local function reference_inlines(text, entry)
   if entry.bookmark and entry.core and entry.core ~= '' then s, e = text:find(entry.core, 1, true) end
   if s == nil then return U.text_inlines(text) end
   local out = U.text_inlines(text:sub(1, s - 1))
-  out:insert(field_open('REF ' .. entry.bookmark .. ' \\h \\* CHARFORMAT'))
+  out:insert(field_open('REF ' .. entry.bookmark .. ' \\h \\* MERGEFORMAT'))
   out:extend(U.text_inlines(text:sub(s, e)))
   out:insert(field_close())
   out:extend(U.text_inlines(text:sub(e + 1)))
@@ -1379,7 +1379,7 @@ local function resolve_variant(variant, entry, record)
     local bookmark = entry.bookmark or entry.page_bookmark
     if bookmark then
       -- the page is only known to Word, which fills the field when it opens the document
-      content = pandoc.Inlines({ field_open('PAGEREF ' .. bookmark .. ' \\h \\* CHARFORMAT', true), pandoc.Str('\u{2026}'), field_close() })
+      content = pandoc.Inlines({ field_open('PAGEREF ' .. bookmark .. ' \\h \\* MERGEFORMAT', true), pandoc.Str('\u{2026}'), field_close() })
     end
   elseif entry.title and #entry.title > 0 then
     content = pandoc.Inlines(entry.title):walk({ Note = function() return {} end, RawInline = function() return {} end })
