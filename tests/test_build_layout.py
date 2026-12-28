@@ -233,7 +233,7 @@ def test_tabs_mode_is_available_for_profiles_that_prefer_it(tmp_path: Path):
     assert doc.tables("EquationLayout") == [] and layout_report(result)["equation_layout_mode"] == "tabs"
     first = doc.paragraphs("Equation")[0]
     W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-    assert len(first.findall(f"{W}r/{W}tab")) == 2 and len(first.findall(f"{W}pPr/{W}tabs/{W}tab")) == 2 and " ".join(t.text or "" for t in first.iter(f"{W}t")).strip() == "(1)"
+    assert len(first.findall(f"{W}r/{W}tab")) == 2 and len(first.findall(f"{W}pPr/{W}tabs/{W}tab")) == 2 and "".join(t.text or "" for t in first.iter(f"{W}t")).strip() == "(1)"
     assert first.find(".//{http://schemas.openxmlformats.org/officeDocument/2006/math}oMath") is not None
 
 

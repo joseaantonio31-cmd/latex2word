@@ -33,6 +33,7 @@ from lxml import etree
 
 from latex2word.diagnostics import Severity
 from latex2word.numerals import NumeralError, parse_numeral, template_regex
+from latex2word.ooxml.number_fields import field_targets
 from latex2word.ooxml.package import parse_xml
 from latex2word.ooxml.style_ids import LAYOUT_TABLE_STYLES
 from latex2word.source_graph import Finding
@@ -433,6 +434,9 @@ def _check_links(document: etree._Element, metrics: dict[str, Any], findings: li
                 missing.append(anchor)
         elif link.get(R_ID) is not None:
             external += 1
+    lost = sorted(field_targets(document) - known)
+    if lost:
+        findings.append(_finding("E", "REF", 13, f"{len(lost)} REF/PAGEREF field(s) without their bookmark: {', '.join(lost)}"))
     metrics["internal_hyperlinks"] = internal
     metrics["external_hyperlinks"] = external
     if missing:
@@ -540,8 +544,13 @@ def _check_numbering(
         numbers: list[int] = []
         texts: list[str] = []
         consumed: set[int] = set()
+        # numbers of \\tag and subequations: not steps of the counter
+        outside = Counter(_norm(str(t)) for t in _mapping(_mapping(ex.report).get("math")).get("numbers_outside_sequence") or ())
         for idx, p in enumerate(paragraphs):
             if idx in consumed:
+                continue
+            if kind == "equations" and p.style == "EquationNumber" and outside[_norm(p.text)] > 0:
+                outside[_norm(p.text)] -= 1
                 continue
             m: re.Match[str] | None = None
             styles = variants[0][1]

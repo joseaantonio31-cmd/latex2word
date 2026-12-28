@@ -391,7 +391,7 @@ def apply_table_layout(
 ) -> tuple[list[TableOutcome], list[Finding]]:
     """Fit every data table to its section's column (see module docstring); ``layout`` defaults to ``plan.layout``."""
     if layout is not None and layout is not plan.layout:
-        plan = SectionPlan(layout, plan.body, plan.body_start)
+        plan = SectionPlan(layout, plan.body, plan.body_start, plan.landscape)
     findings: list[Finding] = []
     outcomes: list[TableOutcome] = []
     for table in [t for t in document.iter(qn("w:tbl")) if _is_data_table(t)]:

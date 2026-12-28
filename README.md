@@ -131,8 +131,8 @@ a `visual_review.md` checklist for the Word review.
 
 - Bibliography formatting follows the CSL style, which can differ from a biblatex style; a declared style
   (`style=apa`, `\bibliographystyle{…}`) without a matching CSL is reported as a warning.
-- Figure, table and equation numbers and cross-reference texts are literal text with working hyperlinks, not Word
-  `SEQ`/`REF` fields.
+- Figure, table and equation numbers are Word fields (update with Ctrl+A, F9), but heading numbers and the chapter part
+  of a number are literal text.
 - Very wide equations can render differently because Word's math metrics differ from TeX's.
 - Not every macro or package can be reproduced semantically; unknown constructs that would lose text are errors.
 - Microsoft Word is the authoritative renderer; final layout must be reviewed there.

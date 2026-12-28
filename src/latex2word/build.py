@@ -67,6 +67,7 @@ from latex2word.review import build_layout_report, render_visual_review, write_l
 from latex2word.columntypes import (
     plan_column_type_rewrites, plan_longtable_rewrites, plan_multicolumn_rewrites, plan_partial_rule_rewrites,
 )
+from latex2word.construct_rewrite import plan_construct_rewrites
 from latex2word.structure_rewrite import (
     contents_titles, plan_note_rewrites, plan_structure_rewrites, plan_typesetting_rewrites,
 )
@@ -145,6 +146,11 @@ def _as_list(value: Any) -> list[Any]:
     if isinstance(value, dict):
         return [] if not value else list(value.values())
     return list(value) if isinstance(value, list) else []
+
+
+def _without_none(entries: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Lua reads a JSON null as a value that is not nil: keys without a value are left out."""
+    return {name: {k: v for k, v in entry.items() if v is not None} for name, entry in entries.items()}
 
 
 def _normalise_report(report: dict[str, Any]) -> dict[str, Any]:
@@ -232,7 +238,9 @@ def _figure_expectations(plan: FigurePlan) -> list[FigureExpectation]:
         requested = None
         if info.width is not None:
             requested = info.width.original
-            if info.width.kind == "relative":
+            if info.angle:
+                pass  # the preliminary size is the unrotated one, which may not fit the page
+            elif info.width.kind == "relative":
                 fraction = info.width.fraction
             elif info.width.kind == "absolute":
                 inches = info.width.inches
@@ -250,7 +258,7 @@ def _counts(report: dict[str, Any], plan: BibliographyPlan, figure_plan: FigureP
         "figures": len(sequences["figures"]),
         "active_figure_assets": len(figure_plan.figures),
         "tables": len(sequences["tables"]),
-        "equations": len(sequences["equations"]),
+        "equations": len(sequences["equations"]) + len(_as_list(report.get("math", {}).get("numbers_outside_sequence"))),
         "labels": len(report["labels"]),
         "references": len(report["refs"]),
         "citation_keys": len(report["citations"]),
@@ -378,6 +386,8 @@ def run_build(
     if structure_plan.bibliography_title:
         # the document's own \printbibliography[title=...] wins over the profile default
         bib_plan.heading = structure_plan.bibliography_title
+    construct_plan = plan_construct_rewrites(graph)
+    result.findings.extend(construct_plan.findings)
     label_scan = scan_labels(graph)
     result.findings.extend(figure_plan.findings)
     result.findings.extend(column_plan.findings)
@@ -394,7 +404,7 @@ def run_build(
     # a table inside a drawing that is replaced by its SVG needs no column expansion: the outer edit wins
     content_edits = [*figure_plan.edits, *column_plan.edits, *structure_plan.edits, *typeset_edits, *note_edits,
                      *siunitx_plan.edits, *plan_longtable_rewrites(graph, base_pt), *plan_multicolumn_rewrites(graph),
-                     *plan_partial_rule_rewrites(graph), *bib_plan.edits, *extraction.edits]
+                     *plan_partial_rule_rewrites(graph), *construct_plan.edits, *bib_plan.edits, *extraction.edits]
     marker_edits, occurrences = _reference_markers(graph, content_edits)
     edits = drop_contained([*content_edits, *marker_edits])
     records, changes = apply_edits(graph, staging, edits)
@@ -448,6 +458,9 @@ def run_build(
             "keywords_style": STYLE_NAMES[INDEX_TERMS],
         },
         "contents": _contents_config(graph),
+        # captioned floats besides figures and tables, and theorem environments: title, counter, reset level
+        "floats": _without_none(construct_plan.floats),
+        "theorems": _without_none(construct_plan.theorems),
         # tocloft custom lists: extension -> Word TOC identifier letter and title
         "custom_lists": {c.ext: {"letter": c.letter, "title": c.title} for c in structure_plan.custom_lists},
         "page_breaks": {
@@ -562,7 +575,7 @@ def run_build(
     note("applying the profile layout")
     final = build_dir / "final.docx"
     specs = [
-        FigureSpec(i.id, i.asset_sha256, i.width.to_dict() if i.width else None, i.aspect) for i in figure_plan.figures
+        FigureSpec(i.id, i.asset_sha256, i.width.to_dict() if i.width else None, i.aspect, i.angle) for i in figure_plan.figures
     ]
     numbered = [dict(s) for s in report["sequences"]["sections"]]
     final_expectations = DocxExpectations(

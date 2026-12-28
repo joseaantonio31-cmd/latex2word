@@ -30,7 +30,7 @@ python -m pytest -m integration       # real toolchain + external reference proj
 
 ### Baseline
 
-`python -m pytest` on Windows 11, with Pandoc 3.12 and with Pandoc 3.15: **all selected tests pass** (1,310 passed,
+`python -m pytest` on Windows 11, with Pandoc 3.12 and with Pandoc 3.15: **all selected tests pass** (1,336 passed,
 4 skipped, 27 deselected). The four skips are environment-specific: a case-sensitive file system
 (`test_platform_paths.py`) and the right to create symlinks (`test_platform_paths.py`, two in
 `test_output_safety.py`), neither available on a default Windows setup. The deselected tests are the integration

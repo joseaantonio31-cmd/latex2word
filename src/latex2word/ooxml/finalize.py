@@ -30,7 +30,10 @@ from latex2word.ooxml.drawings import FigureSpec, apply_caption_placement, apply
 from latex2word.ooxml.equations import apply_equation_layout
 from latex2word.ooxml.fields import field_instructions, keep_line_breaks_unstretched, request_field_update
 from latex2word.ooxml.frontmatter import apply_core_properties, apply_frontmatter
+from latex2word.ooxml.landscape import apply_landscape, landscape_elements
+from latex2word.ooxml.marks import apply_partial_rules, apply_subfigure_grids, apply_text_colors, style_float_blocks
 from latex2word.ooxml.namespaces import w
+from latex2word.ooxml.number_fields import format_field_codes, pin_sequence_numbers
 from latex2word.ooxml.package import OpcPackage
 from latex2word.ooxml.pagination import apply_pagination
 from latex2word.ooxml.headings import apply_unlisted_headings, unindent_after_rules
@@ -98,7 +101,7 @@ def finalize_docx(
                            f"{layout.frontmatter_columns}->{layout.body_columns} column section break")
                 )
                 return result
-        plan = SectionPlan(layout, body, body_start)
+        plan = SectionPlan(layout, body, body_start, landscape_elements(body))
 
         front, found = apply_frontmatter(document, context.metadata, layout, context.frontmatter)
         result.findings.extend(found)
@@ -106,15 +109,22 @@ def finalize_docx(
         result.findings.extend(apply_caption_placement(document, layout))
         figures, found = apply_figure_extents(package, document, plan, context.figures)
         result.findings.extend(found)
+        subfigure_grids = apply_subfigure_grids(document)
         image_grids = restyle_image_grids(document)
         uncaptioned_tables = restyle_uncaptioned_tables(document, layout)
         tables, found = apply_table_layout(document, plan)
         result.findings.extend(found)
+        partial_rules = apply_partial_rules(document)
+        colored_spans = apply_text_colors(document)
+        style_float_blocks(styles)
         equations, found = apply_equation_layout(document, plan)
         result.findings.extend(found)
         sections = apply_section_properties(body, layout, body_start)
         pagination = apply_pagination(package, document, layout.pagination)
+        landscape_sections = apply_landscape(body)
         unlisted = apply_unlisted_headings(document, styles)
+        number_fields = pin_sequence_numbers(document)  # after the unlisted headings: they do not restart a sequence
+        format_field_codes(document)
         unindent_after_rules(document)
         size_styles = apply_size_styles(styles, document, dict(layout.font_sizes))
         caption_notes = apply_caption_notes(document, styles, layout)
@@ -122,7 +132,8 @@ def finalize_docx(
         removed_properties = remove_build_path_properties(package)
         keep_line_breaks_unstretched(package)
         toc_fields = [i for i in field_instructions(document) if i.split()[:1] == ["TOC"]]
-        if toc_fields:
+        page_references = any(i.split()[:1] == ["PAGEREF"] for i in field_instructions(document))
+        if toc_fields or page_references:
             request_field_update(package)  # Word fills the tables of contents when it opens the file
         used = sorted({style for role_styles in ROLE_STYLES.values() for style in role_styles})
         result.metrics = {
@@ -140,6 +151,11 @@ def finalize_docx(
             "uncaptioned_tables": uncaptioned_tables,
             "image_grids": image_grids,
             "caption_notes": caption_notes,
+            "partial_rules": partial_rules,
+            "colored_spans": colored_spans,
+            "subfigure_grids": subfigure_grids,
+            "landscape_sections": landscape_sections,
+            "number_fields": number_fields.to_dict(),
             "styles": describe_styles(styles, used),
             "removed_custom_properties": removed_properties,
         }

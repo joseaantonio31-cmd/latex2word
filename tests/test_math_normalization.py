@@ -127,17 +127,18 @@ def test_stray_alignment_marker_in_plain_math_fails_explicitly(tmp_path: Path):
     assert "L2W-E-MATH-001" in codes(report)
 
 
-@pytest.mark.parametrize("command", ["\\intertext{between}", "\\tag{A}"])
+@pytest.mark.parametrize("command", ["\\intertext{between}", "\\tag{$\\ast$}"])
 def test_unsupported_equation_commands_fail_explicitly(tmp_path: Path, command: str):
     body = f"\n\\begin{{align*}}\na &= b \\\\ {command}\nc &= d\n\\end{{align*}}\n"
     _, report = run_filter(tmp_path, document(body))
     assert "L2W-E-MATH-003" in codes(report)
 
 
-def test_two_numbered_rows_in_one_environment_fail_but_one_numbered_row_is_fine(tmp_path: Path):
+def test_every_numbered_row_gets_its_number_and_a_continuation_row_does_not(tmp_path: Path):
     two = "\n\\begin{align}\na &= b \\label{e1} \\\\ c &= d \\label{e2}\n\\end{align}\n"
-    _, report = run_filter(tmp_path, document(two))
-    assert "L2W-E-MATH-003" in codes(report)
+    ast, report = run_filter(tmp_path, document(two))
+    assert codes(report) == [] and [s["text"] for s in report["sequences"]["equations"]] == ["(1)", "(2)"]
+    assert [e["c"][1] for e in walk(ast) if e["t"] == "Math"] == ["a = b", "c = d"]
     one = "\n\\begin{align}\na &= b \\nonumber \\\\ c &= d \\label{e2}\n\\end{align}\n\nSee \\eqref{e2}."
     texts, _, report = omml(tmp_path, one)
     assert report["diagnostics"] == [] and [s["text"] for s in report["sequences"]["equations"]] == ["(1)"]

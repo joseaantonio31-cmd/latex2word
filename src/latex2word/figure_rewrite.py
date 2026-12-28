@@ -19,12 +19,13 @@ first; unsupported expressions are reported, never guessed.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 from latex2word.diagnostics import Severity
 from latex2word.figure_pipeline import FiguresRun
+from latex2word.image_bbox import natural_bbox
 from latex2word.latex_scan import (
     iter_commands,
     read_group,
@@ -44,8 +45,8 @@ _INCHES = {"in": 1.0, "cm": 1 / 2.54, "mm": 1 / 25.4, "pt": 1 / 72.0, "bp": 1 / 
 # Units Pandoc reads as written; the others are converted to inches before emitting.
 _PANDOC_UNITS = ("in", "cm", "mm", "pt", "px")
 _IGNORED_OPTIONS = {
-    "scale": "scale is not applied by the converter",
-    "angle": "rotation is not applied by the converter",
+    "scale": "scale is not applied by the converter (it is only without width/height, for a graphic of known size)",
+    "angle": "only rotations by multiples of 90 degrees are applied by the converter",
     "trim": "cropping is not applied by the converter",
     "viewport": "cropping is not applied by the converter",
     "clip": "cropping is not applied by the converter",
@@ -118,6 +119,7 @@ class FigureRewriteInfo:
     staged_asset: str | None  # staging-relative path when the figure was re-pointed
     width: WidthIR | None
     aspect: float | None
+    angle: int = 0  # counterclockwise rotation in degrees: 0, 90, 180 or 270
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -131,6 +133,7 @@ class FigureRewriteInfo:
             "staged_asset": self.staged_asset,
             "width": self.width.to_dict() if self.width else None,
             "aspect": self.aspect,
+            "angle": self.angle,
         }
 
 
@@ -281,20 +284,76 @@ def _width_findings(ir: WidthIR, where: SourceLocation, subject: str) -> list[Fi
     return []
 
 
+def _scaled(ir: WidthIR, factor: float) -> WidthIR:
+    """``ir`` with its width multiplied by ``factor``."""
+    if ir.kind == "relative" and ir.fraction is not None:
+        fraction = ir.fraction * factor
+        return replace(ir, fraction=fraction, emitted=f"{_number(fraction)}\\linewidth")
+    if ir.kind == "absolute" and ir.inches is not None:
+        inches = ir.inches * factor
+        return replace(ir, inches=inches, emitted=f"{_number(inches)}in")
+    return ir
+
+
+def _box_width(masked: str, offset: int) -> WidthIR | None:
+    """Width of the ``subfigure`` or ``wrapfigure`` around ``offset``: its \\linewidth is the line width in that box."""
+    for env in scan_environments(masked, ("subfigure", "subfigure*", "wrapfigure"))[0]:
+        if env.begin < offset < env.end:
+            pos, group = env.content_start, None
+            for _ in range(2 if env.name == "wrapfigure" else 1):  # {placement}{width} or {width}
+                pos = skip_ws(masked, group[2] if group else pos)
+                while (optional := read_optional(masked, pos)) is not None:
+                    pos = skip_ws(masked, optional[2])
+                group = read_group(masked, pos)
+                if group is None:
+                    break
+            return parse_width(masked[group[0] : group[1]]) if group is not None else None
+    return None
+
+
+def _quarter_turn(value: str) -> int | None:
+    """``angle=`` as 0, 90, 180 or 270 degrees counterclockwise; None for any other rotation."""
+    try:
+        angle = float(value) % 360
+    except ValueError:
+        return None
+    return int(angle) if angle in (0, 90, 180, 270) else None
+
+
 def _rewrite_options(
     text: str, include: _Include, new_path: str | None, where: SourceLocation, subject: str,
-    findings: list[Finding],
-) -> tuple[str, WidthIR | None]:
-    """The new ``\\includegraphics[...]{...}`` text and the parsed width of the original."""
+    findings: list[Finding], *, natural_inches: float | None = None, aspect: float | None = None,
+    box: WidthIR | None = None,
+) -> tuple[str, WidthIR | None, int]:
+    """The new ``\\includegraphics[...]{...}`` text, the resolved width and the rotation.
+
+    ``scale`` becomes a width from the graphic's natural size. A width given after ``angle`` measures the rotated
+    graphic, as in graphicx, and is converted to the width before the rotation. Inside a subfigure (``box``)
+    relative widths refer to the box.
+    """
     parts: list[str] = []
     width_ir: WidthIR | None = None
+    angle, turned_first = 0, False
+    keys = {item.partition("=")[0].strip() for _, _, item in include.options}
+    sized = keys & {"width", "height", "totalheight"}
     for _, _, item in include.options:
         key, equals, value = item.partition("=")
         key = key.strip()
         if key == "width" and equals:
             width_ir = parse_width(value)
             findings.extend(_width_findings(width_ir, where, subject))
+            turned_first = angle in (90, 270)
+            if box is not None and width_ir.kind == "relative":
+                width_ir = replace(_scaled(box, width_ir.fraction or 1.0), original=width_ir.original)
+            if turned_first and aspect:
+                width_ir = _scaled(width_ir, aspect)
             parts.append(f"width={width_ir.emitted}" if width_ir.emitted else item.strip())
+        elif key == "angle" and equals and (turn := _quarter_turn(value)) is not None:
+            angle = turn
+        elif key == "scale" and equals and not sized and natural_inches and re.fullmatch(_NUMBER, value.strip()):
+            inches = natural_inches * float(value)
+            width_ir = WidthIR(item.strip(), "absolute", inches=inches, emitted=f"{_number(inches)}in")
+            parts.append(f"width={width_ir.emitted}")
         else:
             if key in _IGNORED_OPTIONS:
                 findings.append(
@@ -304,7 +363,7 @@ def _rewrite_options(
             parts.append(item.strip())
     path = new_path if new_path is not None else text[include.path_span[0] : include.path_span[1]]
     options = f"[{','.join(parts)}]" if parts else ""
-    return f"\\includegraphics{options}{{{path}}}", width_ir
+    return f"\\includegraphics{options}{{{path}}}", width_ir, angle
 
 
 def plan_figure_rewrites(run: FiguresRun, main_rel: str) -> FigurePlan:
@@ -408,7 +467,19 @@ def plan_figure_rewrites(run: FiguresRun, main_rel: str) -> FigurePlan:
                 staged_rel = stage_asset(outcome, outcome.record)
                 new_path = staged_rel
             findings: list[Finding] = []
-            replacement, ir = _rewrite_options(text, include, new_path, where, subject, findings)
+            natbox = natural_bbox(graph.root / PurePosixPath(edge.target)) if edge.target else None
+            metrics = outcome.report.metrics if outcome is not None and outcome.report else None
+            if natbox is not None:
+                natural_inches = (natbox[2] - natbox[0]) / 72
+            else:
+                natural_inches = getattr(metrics, "width_px", None) and metrics.width_px / 96
+            aspect = _aspect(outcome) if outcome is not None else None
+            if aspect is None and natbox is not None and natbox[3] > natbox[1]:
+                aspect = (natbox[2] - natbox[0]) / (natbox[3] - natbox[1])
+            replacement, ir, angle = _rewrite_options(
+                text, include, new_path, where, subject, findings, natural_inches=natural_inches, aspect=aspect,
+                box=_box_width(masked, edge.offset),
+            )
             plan.findings.extend(findings)
             original = text[include.start : include.end]
             if replacement != original:
@@ -427,7 +498,7 @@ def plan_figure_rewrites(run: FiguresRun, main_rel: str) -> FigurePlan:
                     FigureRewriteInfo(
                         record.id, record.source_type, record.label, rel, where.line, record.output,
                         outcome.output_sha256, f"{prefix}{staged_rel}" if staged_rel else record.input_asset, ir,
-                        _aspect(outcome),
+                        _aspect(outcome), angle,
                     )
                 )
     plan.figures.sort(key=lambda f: [o.record.id for o in run.outcomes].index(f.id))
