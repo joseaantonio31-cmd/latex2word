@@ -31,8 +31,8 @@ and tested; they cannot prove that every possible TeX construct is converted.
 
 ## Validation
 
-- **Test suite**: synthetic fixtures only; `python -m pytest` passes completely on Windows 11 with Pandoc 3.12 and
-  3.13 (counts in [docs/development.md](docs/development.md)).
+- **Test suite**: synthetic fixtures only; `python -m pytest` passes completely on Windows 11 with Pandoc 3.12,
+  3.13 and 3.15 (counts in [docs/development.md](docs/development.md)).
 - **End to end**: the maintainer has validated the current version on a private 163-page engineering report, rendered by
   Microsoft Word: 163 Word pages, 1,405 native equations (54 display), 21 captioned figures and 2 logos, 31
   captioned tables, 47 figure/table notes, 74 bibliography entries, 486/486 cross-references resolved, roman/arabic
@@ -71,8 +71,8 @@ and tested; they cannot prove that every possible TeX construct is converted.
 
 - Python 3.11 or later (developed with 3.14) and the Python packages `PyYAML`, `jsonschema`, `lxml`.
 - External tools (found on `PATH`, never installed by latex2word): Pandoc 3.12 (certified), a TeX distribution
-  (`latex`) and `dvisvgm`. Optional: `pdftocairo`, Inkscape, `rsvg-convert`. Pandoc 3.13 passes the same tests but
-  is reported as `TESTED_UNCERTIFIED`; every build probes the Pandoc in use and refuses one whose LaTeX reader
+  (`latex`) and `dvisvgm`. Optional: `pdftocairo`, Inkscape, `rsvg-convert`. Pandoc 3.13 and 3.15 pass the same tests but
+  are reported as `TESTED_UNCERTIFIED`; every build probes the Pandoc in use and refuses one whose LaTeX reader
   differs from the pinned facts (e.g. 3.1.3).
 - Microsoft Word to view and review the result (Word is the authoritative renderer).
 
@@ -148,11 +148,11 @@ python -m pytest                    # unit and synthetic end-to-end tests (Pando
 python -m pytest -m integration     # optional: real toolchain and external reference projects (env-configured)
 ```
 
-The suite passes completely with Pandoc 3.12 and 3.13; figure tests use fake tool runners and need no TeX. With a
+The suite passes completely with Pandoc 3.12, 3.13 and 3.15; figure tests use fake tool runners and need no TeX. With a
 Pandoc that fails the compatibility probe, the build tests stop at the compatibility check by design. The integration
 tests are deselected by default and need an external project and a local expectations file (see
 [docs/development.md](docs/development.md)).
 
 Continuous integration ([.github/workflows/tests.yml](.github/workflows/tests.yml)) runs the default suite on
 Windows for every push to `main` and every pull request: Python 3.11 and 3.14 with the certified Pandoc 3.12, and
-Python 3.14 with Pandoc 3.13. The integration tests are not run there.
+Python 3.14 with Pandoc 3.13 and 3.15. The integration tests are not run there.

@@ -41,7 +41,11 @@ latex2word is an experimental private preview. The limitations below are known a
   uses. A macro, colour or style defined only in a local `.sty` (or another file the preamble loads) is not available:
   the figure fails to render (`L2W-E-FIG-001`) instead of being converted wrongly. Define such commands in the main
   preamble. This concerns TikZ, circuitikz and pgfplots drawings only: local `.sty` macros used in the text are
-  converted as usual.
+  converted as usual. The `\graphicspath` of the main preamble is carried over when a drawing includes graphics.
+- **Graphics inside a TikZ drawing** need a bounding box that TeX would get from `extractbb` (shell escape, never
+  enabled): latex2word writes the `.xbb` file itself, from the PNG/JPEG resolution or the PDF page box. A PDF whose
+  pages have different boxes gets none and fails to render (`L2W-E-FIG-001`); an explicit `bb=` on a PNG/JPEG
+  inside a drawing is not supported by the `dvisvgm` graphics driver.
 - Contents lists use Word's own entry text: list entries show the caption text ("Table 2.1. …") rather than a
   separate number column, and spacing between chapter groups is not reproduced.
 - Spacing that LaTeX adds around floats and long tables (`\textfloatsep`, `\LTpost`) is not reproduced exactly.
@@ -51,9 +55,9 @@ latex2word is an experimental private preview. The limitations below are known a
 
 ## Toolchain
 
-- Pandoc 3.12 is the certified version. Pandoc 3.13 passes the full test suite and the private end-to-end validation
-  with the same results, but stays `TESTED_UNCERTIFIED` until it is certified deliberately (see
-  [development.md](development.md)). Every build probes Pandoc: a reader whose AST differs from the
+- Pandoc 3.12 is the certified version. Pandoc 3.13 and 3.15 pass the full test suite and the private end-to-end
+  validation (3.15 with OMML markup differences only, see [development.md](development.md)), but stay
+  `TESTED_UNCERTIFIED` until certified deliberately. Every build probes Pandoc: a reader whose AST differs from the
   pinned facts is refused (`L2W-E-PANDOC-003`); a probe that cannot run is a tool error (`L2W-E-PANDOC-004`), not a
   verdict on the version.
 - Validated mainly on Windows 11 with MiKTeX; Linux/WSL is a design target without regular validation.

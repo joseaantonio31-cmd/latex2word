@@ -98,7 +98,7 @@ def _api_ok(api: tuple[int, ...]) -> bool:
 @pytest.mark.parametrize(
     ("api", "accepted"),
     [((1, 23), True), ((1, 23, 1), True), ((1, 23, 1, 2), True), ((1, 23, 2), True), ((1, 23, 9, 1), True),
-     ((1, 22, 2, 1), False), ((1, 24), False), ((1, 24, 0), False), ((2, 23), False), ((1, 2, 3), False)],
+     ((1, 22, 2, 1), False), ((1, 24), True), ((1, 24, 0), True), ((1, 25), False), ((2, 23), False), ((1, 2, 3), False)],
 )
 def test_api_version_rule_is_the_pvp_major_series(api, accepted):
     assert _api_ok(api) is accepted

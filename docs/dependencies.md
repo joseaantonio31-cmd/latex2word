@@ -19,7 +19,7 @@ Found on `PATH`; never installed or downloaded by latex2word.
 
 | Tool | Class | Used for | Tested version |
 |---|---|---|---|
-| Pandoc | EXTERNAL, REQUIRED | LaTeX reader, DOCX writer, Lua filters, citeproc | 3.12 (certified) and 3.13 |
+| Pandoc | EXTERNAL, REQUIRED | LaTeX reader, DOCX writer, Lua filters, citeproc | 3.12 (certified), 3.13 and 3.15 |
 | `latex` | EXTERNAL, REQUIRED | TikZ/circuitikz/pgfplots figures (DVI) | MiKTeX-pdfTeX 4.27 (MiKTeX 26.5) |
 | `pdflatex` | EXTERNAL, OPTIONAL | reported as a TeX capability by `doctor` only; no build step runs it | MiKTeX-pdfTeX 4.27 |
 | `dvisvgm` | EXTERNAL, REQUIRED | DVI/PDF to SVG | 3.6 |
