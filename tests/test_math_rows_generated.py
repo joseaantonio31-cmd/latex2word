@@ -170,11 +170,10 @@ def test_escaped_ampersands_are_exactly_the_literal_ones(results):
     assert wrong == []
 
 
-def test_f12_multiple_numbered_rows_still_fail_loudly(tmp_path):
-    """F-12 is a documented limitation, not implemented in phase 2: it must stay an explicit L2W-E-MATH-003."""
+def test_f12_multiple_numbered_rows_are_split_into_one_equation_each(tmp_path):
     cases = [{"tex": "\\begin{align} a &= b \\\\ c &= d \\end{align}"}, {"tex": "\\begin{gather} a \\\\ b \\end{gather}"},
              {"tex": "\\begin{align} a &= b \\nonumber \\\\ c &= d \\end{align}"}]
     (tmp_path / "cases.json").write_text(json.dumps(cases), encoding="utf-8")
     (tmp_path / "run.lua").write_text(_LUA % (FILTER_DIR.as_posix(), (tmp_path / "cases.json").as_posix()), encoding="utf-8")
     out = json.loads(subprocess.run([PANDOC, "lua", str(tmp_path / "run.lua")], capture_output=True, text=True, check=True).stdout)
-    assert [o["codes"] for o in out] == ["L2W-E-MATH-003", "L2W-E-MATH-003", ""]
+    assert [o["codes"] for o in out] == ["", "", ""]

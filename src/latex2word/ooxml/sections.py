@@ -10,7 +10,7 @@ the body section. No marker text is ever inserted.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from lxml import etree
@@ -28,6 +28,7 @@ class SectionPlan:
     layout: ResolvedLayout
     body: etree._Element  # the w:body element
     body_start: etree._Element | None  # first body-level element of the body section (None: one section only)
+    landscape: set[etree._Element] = field(default_factory=set)  # body-level elements on landscape pages
 
     def _top_index(self, element: etree._Element) -> int | None:
         node: etree._Element | None = element
@@ -42,7 +43,12 @@ class SectionPlan:
         return index is not None and index < start
 
     def geometry_for(self, element: etree._Element) -> SectionGeometry:
-        return self.layout.frontmatter_section if self.is_frontmatter(element) else self.layout.body_section
+        section = self.layout.frontmatter_section if self.is_frontmatter(element) else self.layout.body_section
+        if self.landscape:
+            index = self._top_index(element)
+            if index is not None and self.body[index] in self.landscape:  # the line is as long as the page's text height
+                return SectionGeometry(section.columns, self.layout.page.text_height, section.gap)
+        return section
 
 
 def _sect_pr(layout: ResolvedLayout, columns: int, *, continuous: bool) -> etree._Element:

@@ -47,10 +47,11 @@ MINIMUM_VERSION: tuple[int, int] = (3, 0)
 # ``pandoc-api-version`` series the pinned AST tests were written against (3.12 reports 1.23.1.x).
 # pandoc-types follows the Haskell PVP: changes to the AST that a JSON consumer can observe (new or changed element
 # types, e.g. ``Figure`` in 1.23) bump the first two components; a third component only adds API without changing
-# the existing types. The pin is therefore the major series (1, 23), not a patch release. This only avoids rejecting a
+# the existing types. The pins are therefore major series, not patch releases: (1, 23), and (1, 24) of Pandoc 3.15,
+# which only made metadata an ordered map (the JSON of blocks and inlines is unchanged). This only avoids rejecting a
 # compatible AST outright: the reader probe still checks the pinned AST facts, and certification stays per Pandoc
 # version (CERTIFIED_VERSIONS).
-PINNED_API_VERSIONS: tuple[tuple[int, ...], ...] = ((1, 23),)
+PINNED_API_VERSIONS: tuple[tuple[int, ...], ...] = ((1, 23), (1, 24))
 
 _VERSION = re.compile(r"(\d+(?:\.\d+)+)")
 

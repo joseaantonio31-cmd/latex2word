@@ -48,7 +48,7 @@ def test_unknown_switch_without_text_is_only_informational(tmp_path: Path):
     assert {f.severity for f in result.findings} == {Severity.INFO}
 
 
-def test_commands_whose_loss_changes_meaning_are_errors(tmp_path: Path):
+def test_reference_commands_that_reach_the_probe_unresolved_are_errors(tmp_path: Path):
     result = run_probe(tmp_path, doc("See \\nameref{x} and \\pageref{x}, \\vref{x} (known) and \\citeauthoryear{k} and \\labelcref{x}."))
     codes = {re.search(r"\\[A-Za-z]+", f.message).group(0): f.code for f in result.findings}
     assert codes == {

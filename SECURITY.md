@@ -41,7 +41,7 @@ The build therefore never lets Pandoc's LaTeX reader see the project. The staged
 flattened into one file (resolved `\input`/`\include` files and local `.sty` packages inlined), read by
 `pandoc --sandbox -f latex -t json`, which may read only that file, and the JSON AST is checked so that every image
 it names lies in the staged project. A separate Pandoc run converts that AST to DOCX; it never interprets TeX.
-Every attack vector known from the audit is blocked with Pandoc 3.12 and 3.13 (`tools/audit/phase2/r3_attacks.py`),
+Every attack vector known from the audit is blocked with Pandoc 3.12, 3.13 and 3.15 (`tools/audit/phase2/r3_attacks.py`),
 and the default build produces the same documents as the former single-pass reader on the validation projects.
 
 `LATEX2WORD_UNSAFE_LEGACY_READER=1` restores the single unconfined Pandoc run, only to diagnose a project the

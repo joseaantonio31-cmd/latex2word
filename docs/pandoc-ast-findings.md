@@ -20,7 +20,7 @@ Every statement below was observed with Pandoc 3.12 (`pandoc-api-version` 1.23.1
 | `\autoref`, `\cref` | `reference-type ref+label` | indistinguishable from each other |
 | `\Cref` | `reference-type ref+Label` | |
 | `\vref` | `reference-type ref` | converted by Pandoc |
-| `\nameref`, `\pageref` | **nothing** – the command and its argument vanish | semantic loss; reported by the probe (`L2W-E-REF-006`) |
+| `\nameref`, `\pageref` | **nothing** – the command and its argument vanish | semantic loss; rewritten in the staged copy (`labels.py`) and resolved by the filter |
 | `\cite`, `\citep`, `\citet`, `\autocite`, `\parencite`, `\textcite`, `\citeauthor`, `\citeyear`, `\footcite`, `\cites` | `Cite [Citation …] [RawInline latex "\cite{k}"]`; `\citet`/`\textcite`/`\citeauthor` → `AuthorInText`, `\citeyear` → `SuppressAuthor`, optional text → `citationSuffix` | Pandoc handles them; **without citeproc the Cite renders as nothing** (`See and .`) |
 | `\nocite{k}` | nothing in the body | |
 | `\includegraphics[width=0.5\linewidth]` / `\textwidth` | `Image` attribute `width="50%"` | |
@@ -60,8 +60,7 @@ matrices (`<m:m>`) come out of `array` with any other column pattern, `matrix`/`
 rewritten into an `array` that texmath turns into a matrix: cells are split at top-level `&`, rows at top-level `\\`
 (nesting-aware: braces and nested environments), column alignment is `r l r l …`, and a trailing empty `c` column keeps
 the spec non-alternating. Escaped `\&` is never touched. Anything that cannot be normalised safely is an error:
-`L2W-E-MATH-001` (an `&` outside an array-like environment), `L2W-E-MATH-003` (`\intertext`, `\tag`, more than one
-numbered row in one environment), `L2W-E-MATH-005` (a numbered environment outside a paragraph). The DOCX validator
+`L2W-E-MATH-001` (an `&` outside an array-like environment), `L2W-E-MATH-003` (`\intertext`, a `\tag` with math), `L2W-E-MATH-005` (a numbered environment outside a paragraph). The DOCX validator
 fails if any `&` sits inside an `<m:eqArr>`, and compares the total number of `&` characters in the equations with the
 number of `\&` the filter saw.
 

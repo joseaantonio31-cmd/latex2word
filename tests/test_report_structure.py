@@ -166,7 +166,7 @@ def test_partial_width_foot_row_under_the_rule_stays_in_the_table(tmp_path: Path
     assert "l2wnote" not in text and text.index("x & y & z") < text.index("Parcial") < text.index("\\end{longtable}")
 
 
-def test_partial_rules_are_removed_from_tables_only(tmp_path: Path):
+def test_partial_rules_move_from_the_source_into_a_mark_in_the_row_above(tmp_path: Path):
     main = (
         "\\documentclass{article}\\usepackage{booktabs,tabularx}\\begin{document}\n"
         "\\begin{tabular}{llll}\\toprule\n& \\multicolumn{3}{c}{Grupo} \\\\\n"
@@ -178,12 +178,14 @@ def test_partial_rules_are_removed_from_tables_only(tmp_path: Path):
     )
     graph = graph_of(tmp_path, main)
     edits = plan_partial_rule_rewrites(graph)
-    assert [e.subject for e in edits] == ["cmidrule", "cmidrule", "cmidrule", "cline", "cmidrule"]
-    assert all(e.kind == "table-rule" and e.replacement == "" for e in edits)
+    removed = [e for e in edits if e.kind == "table-rule"]
+    assert [e.subject for e in removed] == ["cmidrule", "cmidrule", "cmidrule", "cline", "cmidrule"]
+    assert all(e.replacement == "" for e in removed)
     text = apply(graph, edits)
     assert "\\cmidrule" not in text and "(lr)" not in text and "{2-2}" not in text and "{3-4}" not in text
-    assert "\nA & B & C & D \\\\\n\nE & F" in text  # rows untouched; only the rules are gone
-    assert "\\toprule" in text and "\\bottomrule" in text and "\\multicolumn{3}{c}{Grupo}" in text
+    assert "\nA & B & C & D\\href{l2wcmid:2-3}{} \\\\\n\nE & F" in text  # the mark follows the text of the row above
+    assert "\\multicolumn{3}{c}{Grupo\\href{l2wcmid:2-2t,3-4t,1-1}{}}" in text and text.count("l2wcmid") == 2
+    assert "\\toprule" in text and "\\bottomrule" in text and "\\multicolumn{3}{c}{Grupo" in text
     assert "Fuera de una tabla: \\cline{1-2} queda intacto." in text
 
 
@@ -318,7 +320,8 @@ def _xml(path: Path, part: str) -> str:
 
 
 def _text(path: Path) -> str:
-    xml = re.sub(r"</w:p>", "\n", _xml(path, "word/document.xml"))
+    xml = re.sub(r"<w:instrText[^>]*>[^<]*</w:instrText>", "", _xml(path, "word/document.xml"))
+    xml = re.sub(r"</w:p>", "\n", xml)
     return re.sub(r"<[^>]+>", "", xml).replace("&amp;", "&")
 
 

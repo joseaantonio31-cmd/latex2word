@@ -95,15 +95,12 @@ equation is centred independently of the number's width). See `docs/equation-lay
 comparison with tab stops and Word's native `#` numbering. Word rendering of this is
 `MICROSOFT_WORD_REVIEW_REQUIRED`.
 
-## Word numbering fields (investigated, deliberately deferred)
+## Word numbering fields
 
-Converting the literal numbers into `SEQ Figure/Table/Equation` and `REF` fields was investigated and
-not implemented in M4: the semantic numbering (Roman tables, per-profile formats, citeproc, unnumbered
-headings) is computed deterministically by the Lua filters and already validated; fields would
-add Word-side recomputation that can disagree with it (and `w:fldChar` caching must be exactly right
-or Word shows errors on open), without any benefit to the M4 goals. Numbers stay literal text with
-working internal hyperlinks and bookmarks. Native fields are deferred to M5+, which can reuse the
-cached-result approach (`SEQ` result text = the literal number, bookmarks unchanged).
+The Lua filters still compute every number. The running part of a figure, table or equation number is written as the
+cached result of a `SEQ` field (restarting with `\s` per chapter) inside a hidden `_Ref…` bookmark, and references are
+`REF` fields to it. `ooxml/number_fields.py` replays the count Word would make and pins (`\r n`) every field that would
+differ, so updating the fields never changes a correct number.
 
 ## XML library decision
 

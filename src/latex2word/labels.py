@@ -7,10 +7,11 @@ referenced, duplicates, dangling references and targets nobody references.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 
 from latex2word.diagnostics import Severity
-from latex2word.latex_scan import iter_commands, read_group, read_optional, skip_ws, split_top_level
+from latex2word.latex_scan import LineIndex, iter_commands, read_group, read_optional, skip_ws, split_top_level
 from latex2word.source_graph import Finding, SourceGraph, SourceLocation
 
 REFERENCE_COMMANDS = frozenset(
@@ -90,6 +91,23 @@ class LabelScan:
         return list(seen)
 
 
+_LISTING_OPTIONS = re.compile(r"\\(?:begin\s*\{lstlisting\}|lstinputlisting)\s*(?=\[)")
+
+
+def _listing_labels(text: str, lines: LineIndex, rel: str) -> list[LabelDefinition]:
+    """``label=`` options of listings (read from the raw text: the scanner masks verbatim environments)."""
+    found = []
+    for match in _LISTING_OPTIONS.finditer(text):
+        if re.search(r"(?<!\\)%", text[text.rfind("\n", 0, match.start()) + 1 : match.start()]):
+            continue  # commented out
+        options = read_optional(text, match.end())
+        for item in split_top_level(text[options[0] : options[1]]) if options else ():
+            key, equals, value = item.partition("=")
+            if key.strip() == "label" and equals:
+                found.append(LabelDefinition(value.strip().strip("{}"), SourceLocation(rel, lines.line(match.start()))))
+    return found
+
+
 def scan_labels(graph: SourceGraph) -> LabelScan:
     definitions: list[LabelDefinition] = []
     references: list[LabelReference] = []
@@ -98,6 +116,7 @@ def scan_labels(graph: SourceGraph) -> LabelScan:
         if scanned is None:
             continue
         masked = scanned.masked
+        definitions.extend(_listing_labels(scanned.text, scanned.lines, rel))
         spans = _definition_spans(masked)
         for command in iter_commands(masked):
             name = command.name
@@ -139,7 +158,7 @@ def check_labels(scan: LabelScan) -> list[Finding]:
         )
     reported: set[tuple[str, str, int]] = set()
     for reference in scan.references:
-        if reference.label in first:
+        if reference.label in first or (reference.in_definition and "#" in reference.label):
             continue
         key = (reference.label, reference.location.file, reference.location.line)
         if key in reported:
@@ -162,9 +181,11 @@ def check_labels(scan: LabelScan) -> list[Finding]:
 
 # ------------------------------------------------------------------ per-occurrence reference markers (audit F-04)
 
-# Reference commands that Pandoc's LaTeX reader turns into links (\pageref/\nameref are reported by the probe).
+# Reference commands that Pandoc's LaTeX reader turns into links.
 LINKED_REFERENCE_COMMANDS = frozenset({"ref", "eqref", "autoref", "cref", "Cref", "vref"})
 OCCURRENCE_PREFIX = "l2wocc"
+# Commands the reader drops: the staged copy writes them as \ref with a prefix that the filter resolves.
+VARIANT_COMMANDS = {"pageref": "l2wpage:", "nameref": "l2wname:"}
 
 
 @dataclass(frozen=True)
@@ -197,7 +218,9 @@ def plan_reference_markers(graph: SourceGraph) -> tuple[list, list[ReferenceOccu
         masked, text = scanned.masked, scanned.text
         spans = _definition_spans(masked)
         for command in iter_commands(masked):
-            if command.name not in LINKED_REFERENCE_COMMANDS or any(a < command.start < b for a, b in spans):
+            variant = VARIANT_COMMANDS.get(command.name)
+            in_definition = any(a < command.start < b for a, b in spans)
+            if variant is None and (command.name not in LINKED_REFERENCE_COMMANDS or in_definition):
                 continue
             pos = skip_ws(masked, command.end)
             while masked[pos : pos + 1] == "[":
@@ -208,6 +231,10 @@ def plan_reference_markers(graph: SourceGraph) -> tuple[list, list[ReferenceOccu
             group = read_group(masked, pos)
             if group is None or masked[group[0] : group[1]] != text[group[0] : group[1]]:
                 continue
+            if variant is not None and in_definition:  # \newcommand{\page}[1]{p.~\pageref{#1}}
+                edits.append(Edit(rel, command.start, group[0], f"\\ref{{{variant}", "reference-marker",
+                                  f"\\{command.name} resolved by the filter (Pandoc drops the command)", None))
+                continue
             labels = split_top_level(" ".join(text[group[0] : group[1]].split()))
             if not labels or any(any(ch in label for ch in "\\#{}") or label.startswith(OCCURRENCE_PREFIX) for label in labels):
                 continue
@@ -217,8 +244,9 @@ def plan_reference_markers(graph: SourceGraph) -> tuple[list, list[ReferenceOccu
                 occurrence = ReferenceOccurrence(len(occurrences) + 1, command.name, label, where)
                 occurrences.append(occurrence)
                 marked.append(f"{OCCURRENCE_PREFIX}{occurrence.id}:{label}")
+            start, head = (group[0], "") if variant is None else (command.start, f"\\ref{{{variant}")
             edits.append(
-                Edit(rel, group[0], group[1], ",".join(marked), "reference-marker",
+                Edit(rel, start, group[1], head + ",".join(marked), "reference-marker",
                      "occurrence identity for the per-occurrence reference check (audit F-04)",
                      ",".join(str(o.id) for o in occurrences[-len(labels):]))
             )

@@ -49,6 +49,7 @@ class FigureSpec:
     sha256: str | None
     width: Mapping[str, Any] | None
     aspect: float | None  # width / height
+    angle: int = 0  # counterclockwise rotation: 0, 90, 180 or 270 degrees
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,20 @@ def _inches(emu: int) -> str:
     return f"{Length(emu).in_:.4f}in"
 
 
+def _rotate(drawing: etree._Element, angle: int, cx: int, cy: int) -> None:
+    """Turn the picture counterclockwise. Word keeps the unrotated extent and takes the room of the turned picture
+    from ``wp:effectExtent``."""
+    for transform in xpath(drawing, ".//pic:spPr/a:xfrm"):
+        transform.set("rot", str((360 - angle) % 360 * 60000))
+    if angle in (90, 270):
+        effect = drawing.find(qn("wp:effectExtent"))
+        if effect is None:
+            effect = etree.Element(qn("wp:effectExtent"))
+            drawing.find(qn("wp:extent")).addnext(effect)
+        for side, value in (("l", cy - cx), ("t", cx - cy), ("r", cy - cx), ("b", cx - cy)):
+            effect.set(side, str(value // 2))
+
+
 def _fit_drawing(
     drawing: etree._Element, spec: FigureSpec | None, plan: SectionPlan, label: str
 ) -> tuple[FigureOutcome | None, list[Finding]]:
@@ -179,7 +194,7 @@ def _fit_drawing(
     requested = resolved.requested.emu if resolved.requested is not None else None
     cx = requested if requested is not None else old_cx
     clamped = False
-    if cx > available and not layout.figures.allow_overflow:
+    if cx > available and spec.angle not in (90, 270) and not layout.figures.allow_overflow:
         findings.append(
             _finding(
                 Severity.WARNING, 11,
@@ -189,6 +204,8 @@ def _fit_drawing(
         )
         cx, clamped = available, True
     cy = _scaled_height(cx, old_cx, old_cy)
+    if spec.angle in (90, 270) and cy > available and not layout.figures.allow_overflow:
+        cx, cy, clamped = _scaled_height(available, old_cy, old_cx), available, True  # the height lies along the line
     if spec.aspect:
         old_aspect = old_cx / old_cy
         if abs(old_aspect - spec.aspect) > ASPECT_TOLERANCE * spec.aspect:
@@ -200,6 +217,8 @@ def _fit_drawing(
                 )
             )
     _write_extents(drawing, cx, cy)
+    if spec.angle:
+        _rotate(drawing, spec.angle, cx, cy)
     outcome = FigureOutcome(
         spec.id, True, resolved.basis, requested, available, cx, cy, clamped, section,
     )

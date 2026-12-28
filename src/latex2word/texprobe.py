@@ -54,7 +54,7 @@ CONTEXTUAL = frozenset(
 # Generic LaTeX layout commands and length registers: they carry no text, so dropping them is expected
 # and never reported (this list is about LaTeX itself, not about any publisher).
 NON_CONTENT = frozenset(
-    {
+    {"definecolor", "colorlet", 
         "bibliographystyle", "bibliography", "addbibresource", "printbibliography", "pagestyle", "thispagestyle",
         "pagenumbering", "clearpage", "newpage", "cleardoublepage", "noindent", "indent", "smallskip", "medskip",
         "bigskip", "vfill", "hfill", "centering", "raggedright", "raggedleft", "raggedbottom", "flushbottom",
@@ -72,7 +72,8 @@ KNOWN_ENVIRONMENTS = frozenset(
         "tabular", "tabular*", "tabularx", "tabulary", "longtable", "array", "minipage", "table", "table*", "figure",
         "figure*", "center", "flushleft", "flushright", "itemize", "enumerate", "description", "quote", "quotation",
         "verse", "verbatim", "abstract", "document", "thebibliography", "l2wbibliography", "l2wbibitem", "subfigure",
-        "wrapfigure", "sidewaystable", "sidewaysfigure", "appendices", "titlepage", "l2wappendix",
+        "wrapfigure", "landscape", "appendices", "titlepage", "l2wappendix", "l2wfloatcaption", "l2wsubeqbegin",
+        "l2wsubeqend",
     }
 )
 # Entries for LaTeX's own contents/figure/table lists. Word regenerates its TOC from the headings, so the

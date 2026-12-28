@@ -42,7 +42,7 @@ local WRAPPERS = {
   multline = { numbered = true, rows = false, name = 'multlined' },
   ['multline*'] = { numbered = false, rows = false, name = 'multlined' },
 }
-local UNSUPPORTED = { 'intertext', 'shortintertext', 'tag' }
+local UNSUPPORTED = { 'intertext', 'shortintertext' }
 
 local function trim(s) return (s:gsub('^%s+', ''):gsub('%s+$', '')) end
 
@@ -326,9 +326,14 @@ local function audit_ampersands(s)
   return literal, stray
 end
 
--- Remove \label{..}, \nonumber and \notag from `text`; returns text, labels, nonumber.
+-- Remove \label{..}, \tag{..}, \nonumber and \notag from `text`; returns text, labels, nonumber, tag.
+-- `tag` is { text = .., bare = true for \tag* } or nil.
 local function strip_markers(text)
-  local labels, nonumber = {}, false
+  local labels, nonumber, tag = {}, false, nil
+  text = text:gsub('\\tag(%*?)%s*(%b{})', function(star, group)
+    tag = { text = trim(group:sub(2, -2)), bare = star == '*' }
+    return ''
+  end)
   -- %b{} matches a balanced group, so a label such as eq:a_{1} is removed whole
   text = text:gsub('\\label%s*(%b{})', function(group)
     labels[#labels + 1] = trim(group:sub(2, -2))
@@ -344,7 +349,7 @@ local function strip_markers(text)
   end
   if drop('nonumber') then nonumber = true end
   if drop('notag') then nonumber = true end
-  return text, labels, nonumber
+  return text, labels, nonumber, tag
 end
 
 local function unsupported_commands(text)
@@ -355,10 +360,25 @@ local function unsupported_commands(text)
   return found
 end
 
+-- One row of an alignment environment as plain math: the cells side by side. Cells 1-2, 3-4, ... are the two
+-- halves of one equation; the pairs are separate equations. eqnarray has three cells per equation.
+local function join_cells(row, name)
+  local cells = top_split(row, 'cell')
+  local group = name:match('^eqnarray') and 3 or 2
+  local out = {}
+  for k, cell in ipairs(cells) do
+    if k > 1 then out[#out + 1] = (k - 1) % group == 0 and ' \\qquad ' or ' ' end
+    out[#out + 1] = trim(cell)
+  end
+  return table.concat(out)
+end
+
 -- Analyse one Math string.
 --   result.tex        text to hand to the writer
 --   result.numbered   true when the display carries an equation number
 --   result.labels     labels attached to the numbered equation
+--   result.tag        {text, bare} of an explicit \tag, nil otherwise
+--   result.rows       several numbered rows: one {tex, labels, tag} per number, in order (`tex` is then unused)
 --   result.errors     list of {code, message}
 --   result.literal    number of escaped "\&" left in `tex`
 --   result.aligned    alignment environments translated
@@ -392,45 +412,81 @@ function M.analyze(text, display)
     end
   end
 
-  local numbered_rows = 0
+  -- normalise one display and account for its alignment environments and ampersands
+  local function finish(source)
+    local normalized, count = normalize_inner(trim(source))
+    result.aligned = result.aligned + count
+    local literal, stray = audit_ampersands(normalized)
+    result.literal = result.literal + literal
+    if stray > 0 then
+      fail('L2W-E-MATH-001', stray .. ' alignment marker(s) "&" outside an array-like environment would appear '
+        .. 'as literal text in the Word equation; the environment cannot be normalised safely')
+    end
+    return trim(normalized)
+  end
+  local function check_tag(tag)
+    if tag and tag.text:find('[\\$]') then
+      fail('L2W-E-MATH-003', '\\tag{' .. tag.text .. '}: only plain text is supported in an equation tag')
+    end
+  end
+
   if wrapper and wrapper.rows then
-    -- Multi-row environments: row markers decide which rows are numbered.
-    local rows = split_rows(body, kernel_rows_of(wrapper_name))
-    local kept, row_labels = {}, {}
-    for _, row in ipairs(rows) do
-      local stripped, labels, nonumber = strip_markers(row)
-      local counted = wrapper.numbered and not nonumber and trim(stripped) ~= ''
+    -- Multi-row environments: row markers decide which rows are numbered. An unnumbered row belongs to the next
+    -- numbered one (a \nonumber continuation line); trailing unnumbered rows belong to the last one.
+    local kernel = kernel_rows_of(wrapper_name)
+    local function wrap(rows)
+      local text_rows = table.concat(rows, ' \\\\ ')
+      if wrapper.align then
+        local env = wrapper_name:gsub('%*$', '')
+        -- alignat needs its column count back, or the first cell would be read as that argument
+        return '\\begin{' .. env .. '}' .. (wrapper_arg or '') .. ' ' .. text_rows .. ' \\end{' .. env .. '}'
+      end
+      return '\\begin{' .. wrapper.name .. '} ' .. text_rows .. ' \\end{' .. wrapper.name .. '}'
+    end
+    local groups, open = {}, {}
+    for _, row in ipairs(split_rows(body, kernel)) do
+      local stripped, labels, nonumber, tag = strip_markers(row)
+      check_tag(tag)
+      local counted = trim(stripped) ~= '' and (tag ~= nil or (wrapper.numbered and not nonumber))
+      open[#open + 1] = kernel and guard_row_start(trim(stripped)) or stripped
       if counted then
-        numbered_rows = numbered_rows + 1
-        for _, label in ipairs(labels) do row_labels[#row_labels + 1] = label end
+        groups[#groups + 1] = { rows = open, labels = labels, tag = tag }
+        open = {}
       elseif #labels > 0 then
         fail('L2W-E-LABEL-002', 'label "' .. labels[1] .. '" is attached to an unnumbered equation row')
       end
-      kept[#kept + 1] = kernel_rows_of(wrapper_name) and guard_row_start(trim(stripped)) or stripped
     end
-    if numbered_rows > 1 then
-      fail('L2W-E-MATH-003', 'the numbered multi-row environment "' .. wrapper_name
-        .. '" has ' .. numbered_rows .. ' numbered rows; mark all but one with \\nonumber or use one equation per row')
-    end
-    result.labels = row_labels
-    result.numbered = numbered_rows == 1
-    body = table.concat(kept, ' \\\\ ')
-    if wrapper.align then
-      local env = wrapper_name:gsub('%*$', '')
-      -- alignat needs its column count back, or the first cell would be read as that argument
-      body = '\\begin{' .. env .. '}' .. (wrapper_arg or '') .. ' ' .. body .. ' \\end{' .. env .. '}'
+    if #groups > 0 then
+      for _, row in ipairs(open) do table.insert(groups[#groups].rows, row) end
     else
-      body = '\\begin{' .. wrapper.name .. '} ' .. body .. ' \\end{' .. wrapper.name .. '}'
+      groups[1] = { rows = open, labels = {}, plain = true }
     end
+    result.numbered = groups[1].plain == nil
+    if #groups > 1 then
+      result.rows = {}
+      for _, group in ipairs(groups) do
+        local source = wrap(group.rows)
+        if #group.rows == 1 then source = wrapper.align and join_cells(group.rows[1], wrapper_name) or group.rows[1] end
+        result.rows[#result.rows + 1] = { tex = finish(source), labels = group.labels, tag = group.tag }
+      end
+      result.tex = text
+      return result
+    end
+    result.labels, result.tag = groups[1].labels, groups[1].tag
+    body = wrap(groups[1].rows)
   else
-    local stripped, labels, nonumber = strip_markers(body)
+    local stripped, labels, nonumber, tag = strip_markers(body)
+    check_tag(tag)
     body = stripped
     if wrapper then
-      result.numbered = wrapper.numbered and not nonumber
+      result.numbered = tag ~= nil or (wrapper.numbered and not nonumber)
       if wrapper.name then
         body = '\\begin{' .. wrapper.name .. '} ' .. trim(body) .. ' \\end{' .. wrapper.name .. '}'
       end
+    elseif tag and display then
+      result.numbered = true -- \[ .. \tag{..} \]
     end
+    result.tag = tag
     if #labels > 0 then
       if result.numbered then
         result.labels = labels
@@ -440,15 +496,7 @@ function M.analyze(text, display)
     end
   end
 
-  local normalized, count = normalize_inner(trim(body))
-  result.aligned = count
-  local literal, stray = audit_ampersands(normalized)
-  result.literal = literal
-  if stray > 0 then
-    fail('L2W-E-MATH-001', stray .. ' alignment marker(s) "&" outside an array-like environment would appear '
-      .. 'as literal text in the Word equation; the environment cannot be normalised safely')
-  end
-  result.tex = trim(normalized)
+  result.tex = finish(body)
   return result
 end
 

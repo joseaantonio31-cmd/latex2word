@@ -57,6 +57,7 @@ def docx_text(path: Path) -> str:
     import re
 
     xml = zipfile.ZipFile(path).read("word/document.xml").decode("utf-8")
+    xml = re.sub(r"<w:instrText[^>]*>[^<]*</w:instrText>", "", xml)  # field codes are not visible text
     xml = re.sub(r"</w:p>", "\n", xml)
     return re.sub(r"<[^>]+>", "", xml).replace("&amp;", "&")
 
@@ -291,7 +292,7 @@ MAIN = (FIXTURES / "generic_article" / "main.tex").read_text(encoding="utf-8")
         ("Section~\\ref{sec:method}", "Section~\\ref{sec:nowhere}", "L2W-E-REF-001"),
         ("\\label{fig:two}", "\\label{fig:one}", "L2W-E-LABEL-001"),
         ("\\cite{alpha}", "\\cite{ghost}", "L2W-E-CITE-001"),
-        ("\\citep{beta,gamma}", "\\nameref{sec:method}", "L2W-E-REF-006"),
+        ("\\citep{beta,gamma}", "\\labelcref{sec:method}", "L2W-E-REF-006"),
         ("\\citep{beta,gamma}", "\\citeauthor*{beta}\\mycite{beta}", "L2W-E-CITE-002"),
         ("E = mc^2 \\label{eq:energy}", "E \\begin{foo} a & b \\end{foo} \\label{eq:energy}", "L2W-E-MATH-001"),
         ("\\begin{aligned}", "\\begin{aligned}\\intertext{x}", "L2W-E-MATH-003"),

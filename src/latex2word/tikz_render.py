@@ -12,6 +12,8 @@ dependency), ``--exact-bbox --bbox=min`` (tight bounding box) and
 
 from __future__ import annotations
 
+import base64
+import html
 import os
 import re
 import shutil
@@ -25,6 +27,43 @@ from latex2word.toolrun import DETERMINISTIC_ENV, Runner, ToolRun, Which, run_lo
 
 LATEX_FLAGS = ("-interaction=nonstopmode", "-halt-on-error", "-file-line-error", "-no-shell-escape")
 DVISVGM_FLAGS = ("--no-fonts", "--exact-bbox", "--bbox=min", "--precision=6")
+
+# <image> of a PNG/JPEG included in a drawing: dvisvgm.def writes it as raw SVG that references the file
+_IMAGE_HREF = re.compile(r"""(<image\b[^>]*?\s(?:xlink:)?href=(["']))(.*?)(\2)""", re.DOTALL)
+_BITMAP_TYPES = ((b"\x89PNG\r\n\x1a\n", "image/png"), (b"\xff\xd8", "image/jpeg"))
+
+
+def embed_external_images(svg: Path, base: Path, root: Path) -> list[str]:
+    """Embed in ``svg`` every PNG/JPEG that an ``<image>`` references by path, as a ``data:`` URI.
+
+    ``dvisvgm.def`` writes a bitmap included in a drawing as an ``<image>`` that references the file, which the DOCX
+    would not contain. Each path resolves from ``base`` (where LaTeX ran) and must stay inside ``root`` (the staged
+    project); the bytes are embedded unchanged, at their own resolution. Returns the references that could not be
+    embedded (outside ``root``, missing, or not PNG/JPEG); the SVG is left unchanged when there is none to embed.
+    """
+    text = svg.read_text(encoding="utf-8")
+    problems: list[str] = []
+    root_resolved = root.resolve()
+
+    def embed(match: re.Match[str]) -> str:
+        reference = html.unescape(match.group(3))
+        if reference.startswith(("#", "data:")):
+            return match.group(0)
+        target = (base / reference).resolve()
+        if not target.is_relative_to(root_resolved) or not target.is_file():
+            problems.append(f"{reference}: not a file of the staged project")
+            return match.group(0)
+        data = target.read_bytes()
+        mime = next((kind for magic, kind in _BITMAP_TYPES if data.startswith(magic)), None)
+        if mime is None:
+            problems.append(f"{reference}: not a PNG or JPEG image")
+            return match.group(0)
+        return f"{match.group(1)}data:{mime};base64,{base64.b64encode(data).decode('ascii')}{match.group(4)}"
+
+    embedded = _IMAGE_HREF.sub(embed, text)
+    if embedded != text and not problems:
+        svg.write_bytes(embedded.encode("utf-8"))
+    return problems
 
 
 # dvisvgm warnings that mean a graphic referenced by the DVI (psfile/pdffile/img specials) was not rendered
@@ -84,13 +123,16 @@ def render_tikz(
     which: Which = shutil.which,
     runner: Runner = run_command,
     source_dir: Path | None = None,
+    resource_root: Path | None = None,
 ) -> TikzRenderResult:
     """Render the standalone LaTeX ``document`` to the SVG ``output``.
 
     ``source_dir`` is the staged directory of the project's main file. When
     given, ``latex`` runs there (as in the project's own build, so relative
     paths such as pgfplots data files resolve) and writes every side-effect
-    file into ``workdir`` through ``-output-directory``.
+    file into ``workdir`` through ``-output-directory``. ``resource_root`` (the
+    staged project; default: where LaTeX runs) bounds the bitmaps that may be
+    embedded in the SVG (:func:`embed_external_images`).
     """
     result = TikzRenderResult(figure_id)
     latex = which("latex")
@@ -144,6 +186,10 @@ def render_tikz(
         # dvisvgm only warns when a graphic referenced by the DVI is missing or cannot be processed, and
         # still writes the rest of the drawing: the SVG would silently lack that content
         result.error = "dvisvgm could not process a graphic referenced by the drawing: " + "; ".join(lost)
+        return result
+    unembedded = embed_external_images(output, latex_cwd, resource_root or latex_cwd)
+    if unembedded:
+        result.error = "a graphic in the drawing could not be embedded in the SVG: " + "; ".join(unembedded)
         return result
 
     result.report = validate_svg_file(output)

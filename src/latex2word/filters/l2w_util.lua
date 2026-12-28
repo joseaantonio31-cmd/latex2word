@@ -72,7 +72,8 @@ local FORCED = { arabic = true, Roman = true, roman = true, Alpha = true, alpha 
 
 -- Substitute {field} occurrences. `values` maps field names to text; forced
 -- numeral fields ({Roman} ...) are rendered from values.count.
-function M.render(template, values, count)
+-- `mark`, when given, wraps the text of a forced numeral (the caller marks values.n itself).
+function M.render(template, values, count, mark)
   return (template:gsub('{([^{}]*)}', function(name)
     if FORCED[name] then
       local text, why = M.numeral(count, name)
@@ -80,7 +81,7 @@ function M.render(template, values, count)
         M.diag('L2W-E-NUM-001', 'error', 'cannot render number in format "' .. template .. '"', why)
         return '?'
       end
-      return text
+      return mark and mark(text) or text
     end
     local value = values[name]
     if value == nil then return '?' end

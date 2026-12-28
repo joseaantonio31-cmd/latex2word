@@ -19,6 +19,10 @@ local MATH = require('l2w_math')
 local S = {
   sec = { 0, 0, 0, 0, 0, 0 },
   count = { figures = 0, tables = 0, equations = 0 },
+  floats = {},      -- counters of the other captioned floats (listings, algorithms, \newfloat types)
+  theorems = {},    -- theorem counters by counter name
+  literals = {},    -- equation number texts that do not come from the counter alone (\tag, subequations)
+  section_ref = {}, -- reference text of the current section per level
   labels = {}, label_order = {}, dests = {},
   sequences = { figures = {}, tables = {}, equations = {}, sections = {} },
   unnumbered = {},
@@ -99,14 +103,97 @@ local function section_values()
   return values
 end
 
-local function kind_texts(kind, count)
+-- Word fields. The number of a caption or equation is a SEQ field and a reference to it a REF field, so Word can
+-- renumber them; the cached results are the numbers of the LaTeX document. The number is handled as text in which
+-- \1..\2 delimit the counter (the SEQ result).
+local FORCED = { 'arabic', 'Roman', 'roman', 'Alpha', 'alpha' }
+local SEQ_FORMATS = { arabic = 'ARABIC', Roman = 'ROMAN', roman = 'roman', Alpha = 'ALPHABETIC', alpha = 'alphabetic' }
+local FALLBACK_SEQUENCE = { figures = 'Figure', tables = 'Table', equations = 'Equation' }
+
+local function marked(text) return '\1' .. text .. '\2' end
+local function unmarked(text) return (text:gsub('[\1\2]', '')) end
+
+local function field_open(instruction, dirty)
+  return pandoc.RawInline('openxml', '<w:r><w:fldChar w:fldCharType="begin"' .. (dirty and ' w:dirty="true"' or '')
+    .. '/></w:r><w:r><w:instrText xml:space="preserve"> ' .. instruction
+    .. ' </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r>')
+end
+
+local function field_close() return pandoc.RawInline('openxml', '<w:r><w:fldChar w:fldCharType="end"/></w:r>') end
+
+-- SEQ identifier: the caption's own word ("Figura"), so captions the reader inserts in Word join the sequence
+local function sequence_name(format, fallback)
+  local word = format:match('^([^%s{}]+)') or ''
+  word = word:gsub('%.$', '')
+  if word == '' or word:find('[%c%p%d]') or #word > 40 then return fallback end
+  return word
+end
+
+local ref_bookmark_count = 0
+
+-- Hidden bookmark (Word's own "_Ref" naming) around `inlines`; returns the wrapped inlines and the bookmark name.
+local function ref_bookmark(inlines)
+  ref_bookmark_count = ref_bookmark_count + 1
+  local id = string.format('%d', 1940000000 + ref_bookmark_count)
+  local name = '_Ref' .. id
+  local out = pandoc.Inlines({ pandoc.RawInline('openxml', '<w:bookmarkStart w:id="' .. id .. '" w:name="' .. name .. '"/>') })
+  out:extend(inlines)
+  out:insert(pandoc.RawInline('openxml', '<w:bookmarkEnd w:id="' .. id .. '"/>'))
+  return out, name
+end
+
+-- Inlines of marked text; the counter becomes the SEQ field `seq` (plain text when nil).
+local function marked_inlines(text, seq)
+  local out, pos = pandoc.Inlines({}), 1
+  while seq do
+    local s, e, number = text:find('\1([^\1\2]*)\2', pos)
+    if not s then break end
+    out:extend(U.text_inlines(unmarked(text:sub(pos, s - 1))))
+    out:insert(field_open(seq))
+    out:insert(pandoc.Str(number))
+    out:insert(field_close())
+    pos = e + 1
+  end
+  out:extend(U.text_inlines(unmarked(text:sub(pos))))
+  return out
+end
+
+-- Inlines of a number label. With `target`, a hidden bookmark surrounds the part that a reference repeats
+-- (`texts.ref`), or marks the place when the label does not contain it.
+local function number_inlines(texts, target)
+  if not target then return marked_inlines(texts.marked_display, texts.seq), nil end
+  local s, e = texts.marked_display:find(texts.marked_ref, 1, true)
+  if not s then
+    local out, name = ref_bookmark({})
+    out:extend(marked_inlines(texts.marked_display, texts.seq))
+    return out, name
+  end
+  local out = marked_inlines(texts.marked_display:sub(1, s - 1), texts.seq)
+  local core, name = ref_bookmark(marked_inlines(texts.marked_display:sub(s, e), texts.seq))
+  out:extend(core)
+  out:extend(marked_inlines(texts.marked_display:sub(e + 1), texts.seq))
+  return out, name
+end
+
+-- Texts of a number: display/ref/reference as plain text, their marked forms and the SEQ instruction.
+-- `suffix` follows the counter (the letter of a subequation); `repeated` shows the counter without advancing it.
+local function kind_texts(kind, count, suffix, repeated)
   local spec = C.numbering[kind]
   local values = section_values()
-  values.n = numeral_text(count, spec.numeral)
+  values.n = marked(numeral_text(count, spec.numeral)) .. (suffix or '')
+  local style = spec.numeral
+  for _, name in ipairs(FORCED) do
+    if spec.format:find('{' .. name .. '}', 1, true) then style = name end
+  end
+  local display = U.render(spec.format, values, count, marked)
+  local ref = U.render(spec.ref, values, count, marked)
+  local restart = ({ section = ' \\s 1', subsection = ' \\s 2' })[spec.reset] or ''
   return {
-    display = U.render(spec.format, values, count),
-    ref = U.render(spec.ref, values, count),
-    reference = U.render(spec.reference, values, count),
+    display = unmarked(display), ref = unmarked(ref),
+    reference = unmarked(U.render(spec.reference, values, count, marked)),
+    marked_display = display, marked_ref = ref,
+    seq = 'SEQ ' .. sequence_name(spec.format, FALLBACK_SEQUENCE[kind]) .. (repeated and ' \\c' or '')
+      .. ' \\* ' .. (SEQ_FORMATS[style] or 'ARABIC') .. restart,
   }
 end
 
@@ -117,14 +204,20 @@ local function reset_counters(level)
       S.count[kind] = 0
     end
   end
+  for name, spec in pairs(C.floats or {}) do
+    if spec.within and level <= spec.within then S.floats[name] = 0 end
+  end
+  for _, spec in pairs(C.theorems or {}) do
+    if spec.within and level <= spec.within then S.theorems[spec.counter] = 0 end
+  end
 end
 
--- Inlines for "<label><separator>" where the label is a bookmark target.
-local function label_inlines(display, separator, dest)
-  local label = pandoc.Span(U.text_inlines(display), dest and pandoc.Attr(dest) or pandoc.Attr())
-  local out = pandoc.Inlines({ label })
+-- Inlines for "<label><separator>" where the label is a bookmark target; also the name of its _Ref bookmark.
+local function label_inlines(texts, separator, dest, target)
+  local number, bookmark = number_inlines(texts, dest ~= nil or target)
+  local out = pandoc.Inlines({ pandoc.Span(number, dest and pandoc.Attr(dest) or pandoc.Attr()) })
   out:extend(U.text_inlines(separator or ''))
-  return out
+  return out, bookmark
 end
 
 local function prefix_caption(caption_long, prefix)
@@ -262,35 +355,78 @@ local function analyze_math(el)
   return pandoc.Math(el.mathtype, a.tex), a
 end
 
-local function equation_block(math_el, analysis)
+local function styled(block, style)
+  return pandoc.Div({ block }, pandoc.Attr('', {}, { ['custom-style'] = style }))
+end
+
+-- One numbered equation: `info` holds its labels and explicit \tag. Inside subequations the number is the parent's
+-- counter plus a letter; a \tag replaces the number and does not step the counter.
+local function equation_block(math_el, info)
   local spec = C.numbering.equations
-  S.count.equations = S.count.equations + 1
-  local n = S.count.equations
-  local texts = kind_texts('equations', n)
-  local dest
-  for index, label in ipairs(analysis.labels) do
-    if index == 1 then dest = make_dest(label) end
+  local texts
+  if info.tag then
+    local text = info.tag.text
+    local display = info.tag.bare and text or '(' .. text .. ')'
+    texts = { display = display, ref = text, reference = display, marked_display = display, marked_ref = text }
+    S.literals[#S.literals + 1] = display
+  elseif S.subequations then
+    local group = S.subequations
+    group.index = group.index + 1
+    texts = kind_texts('equations', group.n, numeral_text(group.index, 'alpha'), group.index > 1)
+    S.literals[#S.literals + 1] = texts.display
+  else
+    S.count.equations = S.count.equations + 1
+    texts = kind_texts('equations', S.count.equations)
+    S.sequences.equations[#S.sequences.equations + 1] = {
+      n = S.count.equations, text = texts.display, label = info.labels[1], appendix = S.appendix or nil,
+    }
+  end
+  local dest = info.labels[1] and make_dest(info.labels[1]) or nil
+  local parent = S.subequations and S.subequations.pending
+  local number, bookmark = number_inlines(texts, dest ~= nil or parent ~= nil)
+  if parent then
+    parent.bookmark = nil
+    parent.page_bookmark = bookmark
+    S.subequations.pending = nil
+    number = pandoc.Inlines({ pandoc.Span(number, pandoc.Attr(parent.dest)) })
+  end
+  for _, label in ipairs(info.labels) do
     register(label, {
-      kind = 'equation', numbered = true, number = n, display = texts.display,
-      ref_text = texts.ref, reference_text = texts.reference, dest = dest,
+      kind = 'equation', numbered = true, number = S.count.equations, display = texts.display,
+      ref_text = texts.ref, reference_text = texts.reference, dest = dest, bookmark = bookmark, core = texts.ref,
     })
   end
-  S.sequences.equations[#S.sequences.equations + 1] = {
-    n = n, text = texts.display, label = analysis.labels[1], appendix = S.appendix or nil,
-  }
   -- The DOCX writer puts a display equation in a paragraph of its own, so the
   -- number is its own paragraph as well; both carry a style hook for later layout.
   local math_inlines = pandoc.Inlines({ math_el })
   if dest then
     math_inlines = pandoc.Inlines({ pandoc.Span({ math_el }, pandoc.Attr(dest, { 'l2w-equation' })) })
   end
-  local function styled(block, style)
-    return pandoc.Div({ block }, pandoc.Attr('', {}, { ['custom-style'] = style }))
-  end
   return pandoc.Blocks({
     styled(pandoc.Para(math_inlines), 'Equation'),
-    styled(pandoc.Para(U.text_inlines(texts.display)), 'Equation Number'),
+    styled(pandoc.Para(number), 'Equation Number'),
   })
+end
+
+-- <l2wsubeqbegin>/<l2wsubeqend> replace \begin{subequations}/\end{subequations}; a label right after the \begin
+-- travels as an empty Div identifier inside the first marker.
+local function begin_subequations(div)
+  if not C.numbering.equations.enabled then return end
+  S.count.equations = S.count.equations + 1
+  local group = { n = S.count.equations, index = 0 }
+  S.subequations = group
+  local label
+  div:walk({
+    Div = function(inner) if inner.identifier ~= '' then label = inner.identifier end end,
+    Span = function(inner) if inner.identifier ~= '' then label = inner.identifier end end,
+  })
+  if label == nil then return end
+  local texts = kind_texts('equations', group.n)
+  local entry = {
+    kind = 'equation', numbered = true, number = group.n, display = texts.display, ref_text = texts.ref,
+    reference_text = texts.reference, dest = make_dest(label),
+  }
+  if register(label, entry) then group.pending = entry end
 end
 
 -- ---------------------------------------------------------------- page breaks
@@ -660,9 +796,56 @@ local function note_block(div, class)
   return pandoc.Div(content, pandoc.Attr('', {}, { ['custom-style'] = 'Caption Note' }))
 end
 
+-- <landscape> (lscape/pdflscape, and the staged form of sidewaystable/sidewaysfigure): private bookmarks
+-- _l2wland_on_<n>/_l2wland_off_<n> in empty paragraphs; ooxml/landscape.py turns them into a rotated Word section.
+local landscape_count = 0
+local function landscape_block(div)
+  landscape_count = landscape_count + 1
+  local function mark(kind, offset)
+    local id = string.format('%d', 1950000000 + 2 * landscape_count + offset)
+    return pandoc.RawBlock('openxml', '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>'
+      .. '</w:pPr><w:bookmarkStart w:id="' .. id .. '" w:name="_l2wland_' .. kind .. '_' .. landscape_count
+      .. '"/><w:bookmarkEnd w:id="' .. id .. '"/></w:p>')
+  end
+  local out = pandoc.Blocks({ mark('on', 0) })
+  out:extend(div.content)
+  out:insert(mark('off', 1))
+  return out
+end
+
+-- Partial table rules: the staged copy ends the row above a \cmidrule/\cline with an empty link to
+-- "l2wcmid:<a>-<b>[t],..."; it becomes the private bookmark _l2wcmid_<a>x<b>[t]_.._<n> that ooxml/partial_rules.py
+-- turns into borders. Colours: <span style="color: l2wRRGGBB"> becomes the bookmark pair _l2wcolor_<t|b>_<RRGGBB>_<n>
+-- around the text (ooxml/text_colors.py).
+local mark_count = 0
+local pass_marks = {
+  Link = function(link)
+    local rules = link.target:match('^l2wcmid:(.+)$')
+    if rules == nil then return nil end
+    mark_count = mark_count + 1
+    local id = string.format('%d', 1960000000 + mark_count)
+    return pandoc.RawInline('openxml', '<w:bookmarkStart w:id="' .. id .. '" w:name="_l2wcmid_'
+      .. rules:gsub('%-', 'x'):gsub(',', '_') .. '_n' .. mark_count .. '"/><w:bookmarkEnd w:id="' .. id .. '"/>')
+  end,
+  Span = function(span)
+    local style = span.attributes['style'] or ''
+    local kind, rgb = 't', style:match('^color: l2w(%x%x%x%x%x%x)$')
+    if rgb == nil then kind, rgb = 'b', style:match('^background%-color: l2w(%x%x%x%x%x%x)$') end
+    if rgb == nil then return nil end
+    mark_count = mark_count + 1
+    local id = string.format('%d', 1960000000 + mark_count)
+    local out = pandoc.Inlines({ pandoc.RawInline('openxml', '<w:bookmarkStart w:id="' .. id .. '" w:name="_l2wcolor_'
+      .. kind .. '_' .. rgb .. '_' .. mark_count .. '"/>') })
+    out:extend(span.content)
+    out:insert(pandoc.RawInline('openxml', '<w:bookmarkEnd w:id="' .. id .. '"/>'))
+    return out
+  end,
+}
+
 local pass_bibliography_place = {
   Div = function(div)
     if #div.classes == 1 then
+      if div.classes[1] == 'landscape' then return landscape_block(div) end
       local class = div.classes[1]
       local command = class:match('^l2wsize%-(%a+)$')
       if command then return sized(div, command) end
@@ -701,6 +884,160 @@ local pass_bibliography_place = {
 
 local unlisted_count = 0
 
+-- Captioned floats other than figures and tables: a listing (CodeBlock with a caption) or <l2wfloat-NAME> (algorithm
+-- and \newfloat environments of the staged copy). C.floats[NAME] = {title, within (heading level or nil)}.
+local function float_caption(name, caption, label)
+  local spec = (C.floats or {})[name] or { title = name }
+  S.floats[name] = (S.floats[name] or 0) + 1
+  local prefix = spec.within and S.section_ref[spec.within] and (S.section_ref[spec.within] .. '.') or ''
+  local number = marked(tostring(S.floats[name]))
+  local display = spec.title .. ' ' .. prefix .. number
+  local texts = {
+    display = unmarked(display), ref = unmarked(prefix .. number), marked_display = display, marked_ref = prefix .. number,
+    seq = 'SEQ ' .. sequence_name(spec.title, name) .. ' \\* ARABIC'
+      .. (spec.within and (' \\s ' .. string.format('%d', spec.within)) or ''),
+  }
+  local dest = label and make_dest(label) or nil
+  local inlines, bookmark = label_inlines(texts, '', dest)
+  local content = pandoc.Inlines({ pandoc.Strong(inlines), pandoc.Str(':'), pandoc.Space() })
+  content:extend(caption)
+  if label then
+    register(label, {
+      kind = name, numbered = true, number = S.floats[name], display = texts.display, ref_text = texts.ref,
+      reference_text = texts.display, dest = dest, bookmark = bookmark, core = texts.ref, title = caption,
+    })
+  end
+  return styled(pandoc.Para(content), 'Float Caption')
+end
+
+local function first_inlines(blocks)
+  return blocks[1] ~= nil and blocks[1].content or pandoc.Inlines({})
+end
+
+local function float_block(div, name)
+  local out, caption, label = pandoc.Blocks({}), nil, nil
+  for _, block in ipairs(div.content) do
+    if block.t == 'Div' and block.classes:includes('l2wfloatcaption') then
+      caption = first_inlines(block.content)
+    else
+      if block.t == 'Para' or block.t == 'Plain' then
+        local rest = pandoc.Inlines({})
+        for _, el in ipairs(block.content) do
+          if is_label_span(el) then label = label or el.attributes['label'] else rest:insert(el) end
+        end
+        block.content = trim_inlines(rest)
+        if #block.content > 0 then
+          out:insert(name == 'algorithm' and styled(pandoc.Para(block.content), 'Algorithm') or block)
+        end
+      else
+        out:insert(block)
+      end
+    end
+  end
+  if caption then
+    out:insert(1, float_caption(name, caption, label))
+  elseif label then
+    register(label, { kind = name, numbered = false, dest = label })
+  end
+  return out
+end
+
+-- Theorem-like environments. The reader numbers them 1, 2, ... whatever the \newtheorem options say; the number is
+-- rewritten from C.theorems[env] = {title, counter, within (heading level or nil)}.
+local function theorem_block(div, spec)
+  local label = div.identifier ~= '' and div.identifier or nil
+  if spec.counter == nil then
+    if label then register(label, { kind = 'theorem', numbered = false, dest = label }) end
+    return nil
+  end
+  S.theorems[spec.counter] = (S.theorems[spec.counter] or 0) + 1
+  local number = tostring(S.theorems[spec.counter])
+  if spec.within and S.section_ref[spec.within] then number = S.section_ref[spec.within] .. '.' .. number end
+  local head = div.content[1]
+  local strong = head and head.content and head.content[1]
+  if strong == nil or strong.t ~= 'Strong' then
+    U.diag('L2W-E-THM-001', 'error', 'the heading of theorem environment "' .. spec.title .. '" was not recognised')
+    return nil
+  end
+  local core, bookmark = ref_bookmark({ pandoc.Str(number) })
+  local title = U.text_inlines(spec.title .. ' ')
+  title:extend(core)
+  strong.content = title
+  head.content[1] = strong
+  div.content[1] = head
+  if label then
+    register(label, {
+      kind = 'theorem', numbered = true, number = S.theorems[spec.counter], display = spec.title .. ' ' .. number,
+      ref_text = number, reference_text = spec.title .. ' ' .. number, dest = label, bookmark = bookmark, core = number,
+    })
+  end
+  return div
+end
+
+-- Subfigures: the images share rows of a borderless grid (as many as fit the line, from their widths), each with its
+-- "(a) caption" below, followed by the caption of the whole figure. The bookmark _l2wsubfig_<n> names the grid.
+local subfigure_count = 0
+
+local function image_fraction(blocks)
+  local fraction
+  blocks:walk({ Image = function(image)
+    local percent = (image.attributes['width'] or ''):match('^([%d.]+)%%$')
+    if percent and fraction == nil then fraction = tonumber(percent) / 100 end
+  end })
+  return fraction or 1
+end
+
+local function subfigure_cell(sub, letter)
+  local cell = pandoc.Blocks({})
+  for _, block in ipairs(sub.content) do cell:insert(styled(pandoc.Para(block.content or {}), 'Subfigure')) end
+  if #sub.caption.long > 0 then
+    local caption = U.text_inlines('(' .. letter .. ') ')
+    caption:extend(first_inlines(sub.caption.long))
+    cell:insert(styled(pandoc.Para(caption), 'Subfigure Caption'))
+  end
+  return cell
+end
+
+local function subfigure_grid(subs)
+  local rows, used = {}, 1
+  for index, sub in ipairs(subs) do
+    local fraction = image_fraction(sub.content)
+    if #rows == 0 or used + fraction > 1.001 then
+      rows[#rows + 1] = {}
+      used = 0
+    end
+    used = used + fraction
+    table.insert(rows[#rows], subfigure_cell(sub, numeral_text(index, 'alpha')))
+  end
+  local columns = 1
+  for _, row in ipairs(rows) do columns = math.max(columns, #row) end
+  subfigure_count = subfigure_count + 1
+  local id = string.format('%d', 1970000000 + subfigure_count)
+  rows[1][1]:insert(pandoc.RawBlock('openxml', '<w:p><w:bookmarkStart w:id="' .. id .. '" w:name="_l2wsubfig_'
+    .. subfigure_count .. '"/><w:bookmarkEnd w:id="' .. id .. '"/></w:p>'))
+  local aligns, widths, cells = {}, {}, {}
+  for k = 1, columns do aligns[k], widths[k] = 'AlignCenter', 1 / columns end
+  for r, row in ipairs(rows) do
+    cells[r] = {}
+    for k = 1, columns do cells[r][k] = row[k] or pandoc.Blocks({}) end
+  end
+  return pandoc.utils.from_simple_table(pandoc.SimpleTable({}, aligns, widths, {}, cells))
+end
+
+-- Sub-floats of a figure (nested Figures), or nil when it has none; `mixed` when other content sits beside them.
+local function subfigures_of(fig)
+  local subs, mixed = {}, false
+  for _, block in ipairs(fig.content) do
+    if block.t == 'Figure' then
+      subs[#subs + 1] = block
+    elseif stringify(block) ~= '' then
+      mixed = true
+    end
+  end
+  if #subs == 0 then return nil end
+  return subs, mixed
+end
+
 local pass_numbering = {
   traverse = 'topdown',
 
@@ -710,6 +1047,21 @@ local pass_numbering = {
     local fmt = raw.format == 'openxml' and raw.text:match('_l2wpn_(%a+)_')
     if fmt and fmt ~= 'keep' then S.page_format = fmt end
     return nil
+  end,
+
+  CodeBlock = function(code)
+    -- \begin{lstlisting}[caption=..,label=..]: the writer ignores both
+    local caption, label = code.attributes['caption'], code.attributes['label']
+    if label == '' then label = nil end
+    if caption == nil or caption == '' then
+      if label then register(label, { kind = 'listing', numbered = false, dest = label }) end
+      return nil
+    end
+    code.attributes['caption'], code.attributes['label'], code.identifier = nil, nil, ''
+    -- caption={[short]long}
+    local text = caption:gsub('^%s*%[[^%]]*%]', '')
+    local inlines = pandoc.utils.blocks_to_inlines(pandoc.read(text, 'latex').blocks)
+    return pandoc.Blocks({ float_caption('listing', inlines, label), code }), false
   end,
 
   Div = function(div)
@@ -754,6 +1106,20 @@ local pass_numbering = {
         .. escaped .. '" ' .. switches .. ' </w:instrText></w:r><w:r><w:fldChar w:fldCharType="end"/>'
         .. '</w:r></w:p>'), false
     end
+    if div.classes:includes('l2wsubeqbegin') then
+      begin_subequations(div)
+      return {}, false
+    end
+    if div.classes:includes('l2wsubeqend') then
+      S.subequations = nil
+      return {}, false
+    end
+    local float = #div.classes == 1 and div.classes[1]:match('^l2wfloat%-(.+)$')
+    if float then return float_block(div, float) end
+    for _, class in ipairs(div.classes) do
+      local theorem = (C.theorems or {})[class]
+      if theorem then return theorem_block(div, theorem) end
+    end
     if not div.classes:includes('l2wappendix') then return nil end
     if C.numbering.sections.appendix ~= nil then
       S.appendix = true
@@ -787,9 +1153,16 @@ local pass_numbering = {
         register(alias, copy)
       end
     end
+    local heading_text = h.content
     if h.classes:includes('unnumbered') then
       S.unnumbered[#S.unnumbered + 1] = { level = h.level, title = title, label = label }
-      register_all({ kind = 'section', numbered = false, dest = id })
+      local place, bookmark
+      if label then
+        place, bookmark = ref_bookmark({})
+        place:extend(h.content)
+        h.content = place
+      end
+      register_all({ kind = 'section', numbered = false, dest = id, bookmark = bookmark, title = heading_text })
       -- a starred heading is not a TOC entry in LaTeX (only \addcontentsline adds one): a private bookmark
       -- tells the layout pass to give it the unlisted variant of its heading style
       if h.attributes['l2w-listed'] == nil then
@@ -817,7 +1190,10 @@ local pass_numbering = {
     local display = U.render(level.format, values, count)
     local ref_text = U.render(level.ref, values, count)
     local reference_text = U.render(level.reference, values, count)
-    local content = U.text_inlines(display .. sections.separator)
+    S.section_ref[h.level] = ref_text
+    for k = h.level + 1, 6 do S.section_ref[k] = ref_text .. string.rep('.0', k - h.level) end
+    local texts = { marked_display = display .. sections.separator, marked_ref = ref_text }
+    local content, bookmark = number_inlines(texts, label ~= nil)
     content:extend(h.content)
     h.content = content
     S.sequences.sections[#S.sequences.sections + 1] = {
@@ -825,7 +1201,8 @@ local pass_numbering = {
     }
     register_all({
       kind = 'section', numbered = true, number = count, display = display,
-      ref_text = ref_text, reference_text = reference_text, dest = id, level = h.level,
+      ref_text = ref_text, reference_text = reference_text, dest = id, level = h.level, bookmark = bookmark,
+      core = ref_text, title = heading_text,
     })
     return h
   end,
@@ -835,7 +1212,8 @@ local pass_numbering = {
     local label = fig.identifier ~= '' and fig.identifier or nil
     if not spec.enabled then return nil end
     local long = fig.caption.long
-    if #long == 0 then
+    local subs, mixed = subfigures_of(fig)
+    if #long == 0 and subs == nil then
       if label then register(label, { kind = 'figure', numbered = false, dest = label }) end
       return nil
     end
@@ -843,15 +1221,35 @@ local pass_numbering = {
     local n = S.count.figures
     local texts = kind_texts('figures', n)
     local dest = label and make_dest(label) or nil
-    fig.caption.long = prefix_caption(long, label_inlines(texts.display, spec.separator, dest))
+    local title = first_inlines(long)
+    local prefix, bookmark = label_inlines(texts, #long > 0 and spec.separator or '', dest, subs ~= nil)
+    fig.caption.long = prefix_caption(long, prefix)
     if label then
       fig.identifier = ''
       register(label, {
-        kind = 'figure', numbered = true, number = n, display = texts.display,
-        ref_text = texts.ref, reference_text = texts.reference, dest = dest,
+        kind = 'figure', numbered = true, number = n, display = texts.display, title = title,
+        ref_text = texts.ref, reference_text = texts.reference, dest = dest, bookmark = bookmark, core = texts.ref,
       })
     end
     S.sequences.figures[#S.sequences.figures + 1] = { n = n, text = texts.display, label = label, appendix = S.appendix or nil }
+    if subs then
+      if mixed then
+        U.diag('L2W-E-FIG-020', 'error', 'figure ' .. texts.display .. ' mixes subfigures with other content; put every '
+          .. 'image in a subfigure or split the figure')
+        return fig, false
+      end
+      for index, sub in ipairs(subs) do
+        if sub.identifier ~= '' then
+          local letter = numeral_text(index, 'alpha')
+          register(sub.identifier, {
+            kind = 'figure', numbered = #sub.caption.long > 0, number = n, display = texts.display .. letter,
+            ref_text = texts.ref .. letter, reference_text = texts.reference .. letter, bookmark = bookmark,
+            core = texts.ref, dest = dest or bookmark, title = first_inlines(sub.caption.long),
+          })
+        end
+      end
+      return pandoc.Blocks({ subfigure_grid(subs), styled(pandoc.Para(first_inlines(fig.caption.long)), 'Image Caption') }), false
+    end
     return fig
   end,
 
@@ -868,12 +1266,14 @@ local pass_numbering = {
     local n = S.count.tables
     local texts = kind_texts('tables', n)
     local dest = label and make_dest(label) or nil
-    tbl.caption.long = prefix_caption(long, label_inlines(texts.display, spec.separator, dest))
+    local title = first_inlines(long)
+    local prefix, bookmark = label_inlines(texts, spec.separator, dest)
+    tbl.caption.long = prefix_caption(long, prefix)
     if label then
       tbl.identifier = ''
       register(label, {
-        kind = 'table', numbered = true, number = n, display = texts.display,
-        ref_text = texts.ref, reference_text = texts.reference, dest = dest,
+        kind = 'table', numbered = true, number = n, display = texts.display, title = title,
+        ref_text = texts.ref, reference_text = texts.reference, dest = dest, bookmark = bookmark, core = texts.ref,
       })
     end
     S.sequences.tables[#S.sequences.tables + 1] = { n = n, text = texts.display, label = label, appendix = S.appendix or nil }
@@ -900,12 +1300,21 @@ local pass_numbering = {
         local numbered = analysis.numbered and C.numbering.equations.enabled
         if math_el ~= nil and numbered and el.mathtype == 'DisplayMath' then
           flush()
-          blocks:extend(equation_block(math_el, analysis))
+          if analysis.rows then
+            S.math.display = S.math.display + #analysis.rows - 1
+            for _, row in ipairs(analysis.rows) do
+              blocks:extend(equation_block(pandoc.Math('DisplayMath', row.tex), row))
+            end
+          else
+            blocks:extend(equation_block(math_el, analysis))
+          end
           split = true
         else
           if analysis.numbered and not C.numbering.equations.enabled then
-            for _, label in ipairs(analysis.labels) do
-              register(label, { kind = 'equation', numbered = false, dest = label })
+            for _, row in ipairs(analysis.rows or { analysis }) do
+              for _, label in ipairs(row.labels) do
+                register(label, { kind = 'equation', numbered = false, dest = label })
+              end
             end
           end
           current:insert(math_el or el)
@@ -943,7 +1352,49 @@ local function split_occurrence(item)
   return item, nil
 end
 
-local function resolve_label(ref_type, label, occurrence)
+-- "l2wpage:<label>" and "l2wname:<label>" are the staged forms of \pageref and \nameref.
+local function split_variant(label)
+  local variant, rest = label:match('^l2w(%a+):(.*)$')
+  if variant == 'page' or variant == 'name' then return variant, rest end
+  return nil, label
+end
+
+-- `text` as inlines whose number part (entry.core) is a REF field to the hidden bookmark around that number.
+local function reference_inlines(text, entry)
+  local s, e
+  if entry.bookmark and entry.core and entry.core ~= '' then s, e = text:find(entry.core, 1, true) end
+  if s == nil then return U.text_inlines(text) end
+  local out = U.text_inlines(text:sub(1, s - 1))
+  out:insert(field_open('REF ' .. entry.bookmark .. ' \\h \\* MERGEFORMAT'))
+  out:extend(U.text_inlines(text:sub(s, e)))
+  out:insert(field_close())
+  out:extend(U.text_inlines(text:sub(e + 1)))
+  return out
+end
+
+local function resolve_variant(variant, entry, record)
+  record.type = variant == 'page' and 'pageref' or 'nameref'
+  local content
+  if variant == 'page' then
+    local bookmark = entry.bookmark or entry.page_bookmark
+    if bookmark then
+      -- the page is only known to Word, which fills the field when it opens the document
+      content = pandoc.Inlines({ field_open('PAGEREF ' .. bookmark .. ' \\h \\* MERGEFORMAT', true), pandoc.Str('\u{2026}'), field_close() })
+    end
+  elseif entry.title and #entry.title > 0 then
+    content = pandoc.Inlines(entry.title):walk({ Note = function() return {} end, RawInline = function() return {} end })
+  end
+  if content == nil then
+    U.diag('L2W-E-REF-004', 'error', '\\' .. record.type .. '{' .. record.label .. '}: the target (' .. entry.kind
+      .. ') has no ' .. (variant == 'page' and 'position mark' or 'title'))
+    return pandoc.Link(U.text_inlines('??'), '#' .. entry.dest)
+  end
+  entry.refs = entry.refs + 1
+  record.resolved, record.text, record.dest = true, stringify(content), entry.dest
+  return pandoc.Link(content, '#' .. entry.dest)
+end
+
+local function resolve_label(ref_type, label, occurrence, variant)
   local kind = REF_TYPES[ref_type]
   if kind == nil then
     U.diag('L2W-E-REF-005', 'error', 'unsupported reference type "' .. tostring(ref_type) .. '" for "' .. tostring(label) .. '"')
@@ -957,6 +1408,7 @@ local function resolve_label(ref_type, label, occurrence)
     U.diag('L2W-E-REF-001', 'error', 'reference to undefined label "' .. tostring(label) .. '"')
     return pandoc.Link(U.text_inlines('??'), '#' .. tostring(label))
   end
+  if variant then return resolve_variant(variant, entry, record) end
   entry.refs = entry.refs + 1
   if not entry.numbered then
     U.diag('L2W-E-REF-004', 'error', 'label "' .. label .. '" refers to a target without a number (' .. entry.kind
@@ -982,7 +1434,7 @@ local function resolve_label(ref_type, label, occurrence)
     end
   end
   record.resolved, record.text, record.dest = true, text, entry.dest
-  return pandoc.Link(U.text_inlines(text), '#' .. entry.dest)
+  return pandoc.Link(reference_inlines(text, entry), '#' .. entry.dest)
 end
 
 -- \cref{a,b,c} arrives as one link whose reference is the comma list: each label is
@@ -990,7 +1442,12 @@ end
 local function resolve_reference(link)
   local ref_type = link.attributes['reference-type']
   local label = link.attributes['reference'] or ''
-  if not label:find(',', 1, true) then return resolve_label(ref_type, split_occurrence(label)) end
+  local variant
+  variant, label = split_variant(label)
+  if not label:find(',', 1, true) then
+    local name, occurrence = split_occurrence(label)
+    return resolve_label(ref_type, name, occurrence, variant)
+  end
   local labels = {}
   for item in label:gmatch('[^,]+') do
     item = item:gsub('^%s+', ''):gsub('%s+$', '')
@@ -1134,6 +1591,7 @@ local pass_report = {
       citations = citations,
       bibliography = { mode = C.bibliography.mode, manual_entries = S.bibliography.order },
       math = {
+        numbers_outside_sequence = S.literals,
         display = S.math.display, inline = S.math.inline,
         normalized_alignment = S.math.aligned, literal_ampersands = S.math.literal,
       },
@@ -1146,5 +1604,5 @@ local pass_report = {
   end,
 }
 
-return { pass_config, pass_frontmatter, pass_bibliography, pass_bibliography_place, pass_page_breaks,
+return { pass_config, pass_marks, pass_frontmatter, pass_bibliography, pass_bibliography_place, pass_page_breaks,
   pass_scripts, pass_heading_labels, pass_numbering, pass_figure_notes, pass_references, pass_report }

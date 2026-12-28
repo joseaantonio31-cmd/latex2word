@@ -12,6 +12,7 @@ preamble (Pandoc ignores them).
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -418,13 +419,45 @@ def strip_partial_rules(text: str) -> str:
     return "".join(pieces)
 
 
+def _last_row_end(masked: str, start: int, stop: int) -> tuple[int, int] | None:
+    """``(start of the last cell, offset of the row's \\\\)`` of the last complete row of ``masked[start:stop]``."""
+    depth = nested = 0
+    cell, last, i = start, None, start
+    while i < stop:
+        ch = masked[i]
+        if ch == "\\":
+            if masked.startswith("\\begin", i):
+                nested += 1
+            elif masked.startswith("\\end", i) and not masked[i + 4 : i + 5].isalpha():
+                nested -= 1
+            elif masked[i + 1 : i + 2] == "\\" and depth == nested == 0:
+                last, cell = (cell, i), i + 2
+            i += 2
+            continue
+        depth += (ch == "{") - (ch == "}")
+        if ch == "&" and depth == nested == 0:
+            cell = i + 1
+        i += 1
+    return last
+
+
+def _rule_mark(masked: str, command_end: int, end: int) -> str | None:
+    """``a-b`` (plus ``t`` for a trimmed ``\\cmidrule``) of a partial rule; None when the range is not literal."""
+    match = re.search(r"\{\s*(\d+)\s*-\s*(\d+)\s*\}$", masked[command_end:end])
+    if match is None or int(match.group(1)) > int(match.group(2)):
+        return None
+    trimmed = re.search(r"\(\s*[lr]", masked[command_end:end])
+    return f"{match.group(1)}-{match.group(2)}{'t' if trimmed else ''}"
+
+
 def plan_partial_rule_rewrites(graph: SourceGraph) -> list[Edit]:
-    """Edits removing ``\\cline`` and ``\\cmidrule`` from the table environments of the staged copy.
+    """Edits moving ``\\cline`` and ``\\cmidrule`` of the staged copy into a mark at the end of the row above.
 
     Pandoc's LaTeX reader consumes only the command name of these partial rules: the column range
     (``{2-3}``) and booktabs' trim (``(lr)``) become text at the start of the next row's first cell
-    ("2-3(lr)5-6 Heading"). The rules carry no text and Word tables take their borders from the profile,
-    so removing them loses nothing that the conversion could keep.
+    ("2-3(lr)5-6 Heading"). The command is removed and the last cell of the row above it ends with an empty
+    link to ``l2wcmid:<a>-<b>[t],...``, which the filter and ``ooxml/marks.py`` turn into borders. A rule with no
+    row above it, or inside a nested table, is only removed.
     """
     edits: list[Edit] = []
     for rel in graph.tex_order:
@@ -434,6 +467,7 @@ def plan_partial_rule_rewrites(graph: SourceGraph) -> list[Edit]:
         masked = scanned.masked
         tables, _ = scan_environments(masked, tuple(TABLE_ENVIRONMENTS))
         for env in tables:
+            marks: dict[tuple[int, int], list[str]] = {}  # span of the token that receives the mark -> rules
             for command in iter_commands(masked[: env.content_end], env.content_start):
                 if command.name not in PARTIAL_RULES:
                     continue
@@ -442,7 +476,22 @@ def plan_partial_rule_rewrites(graph: SourceGraph) -> list[Edit]:
                     continue
                 edits.append(Edit(rel, command.start, end, "", "table-rule",
                                   f"\\{command.name} removed: Pandoc would leave its column range as cell text; "
-                                  "table borders come from the profile", command.name))
+                                  "it is drawn from the mark in the row above", command.name))
+                before = masked[env.content_start : command.start]
+                row = _last_row_end(masked, env.content_start, command.start)
+                rule = _rule_mark(masked, command.end, end)
+                if row is None or rule is None or before.count("\\begin") > before.count("\\end"):
+                    continue
+                cell = masked[row[0] : row[1]]
+                spanning = re.search(r"\\multi(?:column|row)\b", cell) and cell.rstrip().endswith("}")
+                text_end = row[0] + len(cell.rstrip())
+                # inside the braces of a \\multicolumn, else between the cell text and the \\\\
+                span = (text_end - 1, text_end) if spanning else (text_end, row[1] + 2)
+                marks.setdefault(span, []).append(rule)
+            for (start, stop), rules in marks.items():
+                token = scanned.text[start:stop]
+                edits.append(Edit(rel, start, stop, f"\\href{{l2wcmid:{','.join(rules)}}}{{}}{token}",
+                                  "table-rule-mark", "partial rules under this row", "cmidrule"))
     return edits
 
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,15 @@ def test_timeout_is_reported_not_raised():
     assert result.ok is False
 
 
+def test_timeout_also_stops_a_grandchild_that_holds_the_output_pipes():
+    grandchild = "import time; time.sleep(60)"
+    code = f"import subprocess, sys; print('partial', flush=True); subprocess.run([sys.executable, '-c', {grandchild!r}])"
+    started = time.monotonic()
+    result = run_command([sys.executable, "-c", code], timeout=3)
+    assert result.timed_out is True and result.stdout.strip() == "partial"
+    assert time.monotonic() - started < 25
+
+
 def test_missing_executable_is_reported_not_raised(tmp_path: Path):
     result = run_command([str(tmp_path / "no-such-tool")], timeout=5)
     assert result.error is not None
@@ -47,16 +57,22 @@ def test_arguments_are_passed_verbatim_without_a_shell():
 def test_subprocess_is_called_with_argv_list_and_no_shell(monkeypatch: pytest.MonkeyPatch):
     seen: dict[str, Any] = {}
 
-    def fake_run(args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        seen["args"], seen["kwargs"] = args, kwargs
-        return subprocess.CompletedProcess(args, 0, "ok", "")
+    class FakePopen:
+        returncode = 0
 
-    monkeypatch.setattr(process.subprocess, "run", fake_run)
+        def __init__(self, args: Any, **kwargs: Any) -> None:
+            seen["args"], seen["kwargs"] = args, kwargs
+
+        def communicate(self, data: Any = None, timeout: Any = None) -> tuple[bytes, bytes]:
+            seen["data"], seen["timeout"] = data, timeout
+            return b"ok", b""
+
+    monkeypatch.setattr(process.subprocess, "Popen", FakePopen)
     run_command(["tool", "--version"], timeout=5)
     assert seen["args"] == ["tool", "--version"]
-    assert seen["kwargs"]["shell"] is False
-    assert seen["kwargs"]["timeout"] == 5
-    assert seen["kwargs"]["capture_output"] is True
+    assert seen["kwargs"]["shell"] is False and seen["kwargs"]["stdin"] == subprocess.DEVNULL
+    assert seen["kwargs"]["stdout"] == seen["kwargs"]["stderr"] == subprocess.PIPE
+    assert seen["timeout"] == 5 and seen["data"] is None
 
 
 @pytest.mark.parametrize(("args", "timeout"), [([], 5), (["x"], 0), (["x"], -1)])

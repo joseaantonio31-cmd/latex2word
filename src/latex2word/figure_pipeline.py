@@ -18,7 +18,10 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import shutil
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -26,11 +29,13 @@ from typing import Any
 from latex2word.config import ProjectConfig
 from latex2word.diagnostics import Severity
 from latex2word.figure_registry import FigureRecord, sha256_file
+from latex2word.image_bbox import natural_bbox, xbb_text
 from latex2word.inspection import InspectionReport, inspect_project
 from latex2word.logging_utils import log_event
 from latex2word.pdf_svg import DEFAULT_PDF_BACKENDS, BackendAttempt, convert_pdf_to_svg
 from latex2word.previews import PreviewResult, render_preview
 from latex2word.process import run_command
+from latex2word.source_graph import EdgeKind, Resolution
 from latex2word.staging import StagingManifest, stage_files, staging_dir, write_staging_manifest
 from latex2word.svg_validate import SvgReport, validate_svg_file
 from latex2word.tikz import build_render_document, derive_render_preamble
@@ -43,6 +48,8 @@ _log = logging.getLogger(__name__)
 FIGURES_SCHEMA = "latex2word.figures/1"
 MANIFEST_RELATIVE = "figures/figure_manifest.json"
 DIAGNOSTICS_RELATIVE = "diagnostics/figures_run.json"
+# Figures rendered at the same time: each one is a separate latex/dvisvgm process in its own render directory.
+MAX_PARALLEL_FIGURES = 8
 _WORK_DIRS = ("render", "figures", "previews", "diagnostics")
 
 _PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
@@ -179,6 +186,30 @@ def _apply_patches(figure_id: str, drawing: str, config: ProjectConfig) -> tuple
     return drawing, None
 
 
+def _write_bounding_box_files(record: FigureRecord, graph: Any, staged: Path) -> None:
+    """Write ``<graphic>.xbb`` next to each staged graphic that the drawing of ``record`` includes.
+
+    In the DVI render, ``graphicx`` (``dvisvgm.def``) reads the box of a PDF, PNG or JPEG from ``<base>.xbb`` and
+    asks ``extractbb`` for it through a pipe only when that file is missing; the pipe needs shell escape, which is
+    never enabled. The file carries what ``extractbb -O`` reports, computed from the staged graphic
+    (:func:`latex2word.image_bbox.natural_bbox`). It is written into the latex2word-owned staging directory, never
+    over an existing file; a graphic whose box cannot be determined gets none, so the render fails visibly.
+    """
+    assert record.span is not None
+    begin, end = record.span
+    for edge in graph.edges:
+        if (edge.source != record.source_file or edge.kind is not EdgeKind.GRAPHIC
+                or edge.resolution is not Resolution.OK or not begin <= edge.offset < end or edge.target is None):
+            continue
+        graphic = staged / Path(*edge.target.split("/"))
+        box_file = graphic.with_suffix(".xbb")
+        if box_file.exists() or is_link_like(graphic):
+            continue
+        box = natural_bbox(graphic)
+        if box is not None:
+            box_file.write_bytes(xbb_text(graphic.name, box).encode("ascii"))
+
+
 def _render_one(
     record: FigureRecord,
     run: "FiguresRun",
@@ -209,7 +240,8 @@ def _render_one(
         document = build_render_document(drawing, preamble, record.source_type, config.figures.render_preamble)
         source_dir = (staged / main_rel).parent
         result = render_tikz(
-            record.id, document, workdir, output, timeout=timeout, which=which, runner=runner, source_dir=source_dir
+            record.id, document, workdir, output, timeout=timeout, which=which, runner=runner, source_dir=source_dir,
+            resource_root=staged,
         )
         outcome.runs = result.runs
         outcome.report = result.report
@@ -263,6 +295,23 @@ def _render_one(
     return outcome
 
 
+def _process_all(
+    records: Sequence[FigureRecord], process: Callable[[FigureRecord], FigureOutcome]
+) -> list[FigureOutcome]:
+    """``process`` every record, several at a time; outcomes keep the order of ``records``.
+
+    The first TeX drawing is rendered alone: MiKTeX builds a missing or outdated ``latex.fmt`` on first use, and
+    instances started meanwhile fail with "The memory dump file could not be found".
+    """
+    first = next((i for i, record in enumerate(records) if record.is_tikz), None)
+    head = [] if first is None else [process(records[first])]
+    rest = [record for i, record in enumerate(records) if i != first]
+    workers = max(1, min(MAX_PARALLEL_FIGURES, (os.cpu_count() or 2) // 2))
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        outcomes = list(pool.map(process, rest))
+    return outcomes if first is None else [*outcomes[:first], *head, *outcomes[first:]]
+
+
 def run_figures(
     config: ProjectConfig,
     *,
@@ -291,8 +340,11 @@ def run_figures(
     run.staging = stage_files(root, entries, workspace)
     write_staging_manifest(run.staging, workspace)
     _reset_work_dirs(workspace)
+    for record in inspection.figures.active:  # before any render: drawings may share a graphic
+        if record.is_tikz:
+            _write_bounding_box_files(record, inspection.graph, staging_dir(workspace))
 
-    for record in inspection.figures.active:
+    def process(record: FigureRecord) -> FigureOutcome:
         outcome = _render_one(
             record, run, config, workspace, compare_pdf=compare_pdf_backends, which=which, runner=runner
         )
@@ -309,8 +361,10 @@ def run_figures(
             outcome.runs.extend([outcome.preview.run] if outcome.preview.run else [])
             if not outcome.preview.ok:
                 outcome.warnings.append(outcome.preview.message)
-        run.outcomes.append(outcome)
         log_event(_log, logging.INFO, "figure processed", id=record.id, ok=outcome.ok, renderer=outcome.renderer)
+        return outcome
+
+    run.outcomes = _process_all(inspection.figures.active, process)
 
     run.manifest = build_manifest(run)
     run.manifest_path = workspace.path / MANIFEST_RELATIVE

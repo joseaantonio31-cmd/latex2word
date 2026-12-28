@@ -117,8 +117,14 @@ def _check_sections(body: etree._Element, ex: LayoutExpectations, result: Layout
     columns = [layout.frontmatter_columns, layout.body_columns] if layout.needs_section_break else [layout.body_columns]
     if pagination_breaks:  # with page-numbering sections only the body (last) section's columns are prescribed
         columns = [None] * (len(records) - 1) + [layout.body_columns]
+    # landscape pages: the same page turned, with its margins
+    turned_page = expected_page[::-1]
+    turned_margins = {**expected_margins, "top": page.left.twips, "right": page.top.twips, "bottom": page.right.twips,
+                      "left": page.bottom.twips}
     for index, record in enumerate(records):
         label = f"section {index + 1}"
+        if (record["page_width_twips"], record["page_height_twips"], record["margins"]) == (*turned_page, turned_margins):
+            continue
         if (record["page_width_twips"], record["page_height_twips"]) != expected_page:
             findings.append(
                 _finding("E", 70, f"{label} page size is {record['page_width_twips']}x{record['page_height_twips']} twips, "
